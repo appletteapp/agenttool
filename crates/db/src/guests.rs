@@ -1,4 +1,6 @@
-use sqlx::PgPool;
+//! Guest sessions. System pool.
+
+use sqlx::PgConnection;
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
@@ -10,7 +12,7 @@ pub struct Guest {
 }
 
 /// `token_hash` is the SHA-256 of the cookie value; the token itself is never stored.
-pub async fn create(pool: &PgPool, token_hash: &[u8], ip_prefix: &str) -> Result<Guest, sqlx::Error> {
+pub async fn create(c: &mut PgConnection, token_hash: &[u8], ip_prefix: &str) -> Result<Guest, sqlx::Error> {
     let id = Uuid::now_v7();
     let expires_at = OffsetDateTime::now_utc() + Duration::hours(GUEST_HOURS);
     sqlx::query!(
@@ -20,17 +22,17 @@ pub async fn create(pool: &PgPool, token_hash: &[u8], ip_prefix: &str) -> Result
         ip_prefix,
         expires_at
     )
-    .execute(pool)
+    .execute(c)
     .await?;
     Ok(Guest { id, expires_at })
 }
 
-pub async fn find(pool: &PgPool, token_hash: &[u8]) -> Result<Option<Guest>, sqlx::Error> {
+pub async fn find(c: &mut PgConnection, token_hash: &[u8]) -> Result<Option<Guest>, sqlx::Error> {
     sqlx::query_as!(
         Guest,
         "select id, expires_at from guest_sessions where token_hash = $1 and expires_at > now()",
         token_hash
     )
-    .fetch_optional(pool)
+    .fetch_optional(c)
     .await
 }

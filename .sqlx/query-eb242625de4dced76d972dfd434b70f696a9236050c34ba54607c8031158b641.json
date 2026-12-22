@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "insert into oauth_identities (provider, subject, user_id) values ($1, $2, $3)\n         on conflict (provider, subject) do nothing",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "eb242625de4dced76d972dfd434b70f696a9236050c34ba54607c8031158b641"
+}

@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "update scans set workspace_id = $2, guest_session_id = null, created_by = $3,\n                          expires_at = greatest(expires_at, now() + make_interval(days => $4))\n         where guest_session_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3f9b5e183466f60f2d5e848efab096f8d87ab5e29921cd280285572e8588e590"
+}

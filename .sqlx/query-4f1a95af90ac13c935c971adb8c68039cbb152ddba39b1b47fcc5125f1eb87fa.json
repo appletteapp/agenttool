@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "select u.email from memberships m join users u on u.id = m.user_id\n         where m.workspace_id = $1 and m.role = 'owner' and u.totp_enabled_at is null",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "email",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "email"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "4f1a95af90ac13c935c971adb8c68039cbb152ddba39b1b47fcc5125f1eb87fa"
+}

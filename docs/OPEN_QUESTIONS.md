@@ -30,7 +30,7 @@ The wedge is the fix prompt: other scanners tell a builder what’s wrong, Seala
 - [ ] Hosting provider and region, given clients in Ghana and possibly the EU
 - [ ] GHS price for each plan
 - [ ] Registered business details for the Paystack and Hubtel merchant accounts
-- [ ] Transactional email provider: Resend, Postmark or Amazon SES
+- [x] Transactional email provider: Resend, Postmark or Amazon SES. **Resend** (decided at the start of M3)
 - [ ] Should Free keep active checks on one verified domain, or move them to Builder to drive upgrades?
 - [ ] Who runs the external pentest in M9?
 

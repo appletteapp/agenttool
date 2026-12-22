@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "update workspaces set require_owner_2fa = $2 where id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7066633b39632824ac8a795cff54b782a4abb8ea0fb17c446d0768a01e45859f"
+}

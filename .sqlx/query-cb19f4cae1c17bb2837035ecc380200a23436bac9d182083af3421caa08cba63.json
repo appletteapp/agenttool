@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "select set_config('app.workspace_ids', $1, true) as ws, set_config('app.guest_session_id', $2, true) as guest",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "ws",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "guest",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "cb19f4cae1c17bb2837035ecc380200a23436bac9d182083af3421caa08cba63"
+}

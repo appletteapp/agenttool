@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "insert into scans (id, guest_session_id, workspace_id, created_by, ip_prefix, target_url, target_host,\n                            preset_id, verified, expires_at)\n         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Bool",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "302c3e3bf97b2cf842e63c649c35579af57345a4f7976fa87408e1bfabb31451"
+}

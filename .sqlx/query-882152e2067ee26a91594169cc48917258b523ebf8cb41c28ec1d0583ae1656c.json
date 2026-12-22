@@ -1,0 +1,77 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "update sessions set last_seen_at = now()\n         where token_hash = $1 and expires_at > now()\n           and last_seen_at > now() - make_interval(days => $2)\n         returning id, user_id, csrf_token, mfa_pending, mfa_attempts",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "sessions",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "user_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "sessions",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "csrf_token",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sessions",
+            "name": "csrf_token"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "mfa_pending",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "sessions",
+            "name": "mfa_pending"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "mfa_attempts",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "sessions",
+            "name": "mfa_attempts"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bytea",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "882152e2067ee26a91594169cc48917258b523ebf8cb41c28ec1d0583ae1656c"
+}

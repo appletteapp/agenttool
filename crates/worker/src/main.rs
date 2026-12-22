@@ -3,6 +3,9 @@
 //! only through safe-http.
 
 mod lab;
+#[cfg(test)]
+mod tests;
+mod verify;
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
@@ -21,6 +24,9 @@ const POLL: Duration = Duration::from_millis(500);
 struct State {
     pool: PgPool,
     client: Client,
+    /// Certificate-checking client for domain verification.
+    strict: Client,
+    bases: lab::Bases,
     checks: Vec<Box<dyn scanner_core::Check>>,
     http_port_for: HashMap<u16, u16>,
     worker_id: String,
@@ -53,9 +59,70 @@ fn user_agent() -> String {
     format!("SealantScanner/1.0 (+https://{domain}/scanner)")
 }
 
+/// Re-checks the token of the domain that made this scan verified
+/// (docs/SPEC.md: before every active scan). If it's gone, the domain loses
+/// its verification and the scan runs passive, saying why.
+async fn recheck(state: &State, claimed: &q::ClaimedScan, progress: &dyn Progress) -> bool {
+    let Some(ws) = claimed.workspace_id else {
+        return false;
+    };
+    let mut c = match state.pool.acquire().await {
+        Ok(c) => c,
+        Err(_) => return false,
+    };
+    let reason = match db::domains::covering(&mut c, ws, &claimed.target_host).await {
+        Ok(Some(d)) => {
+            let bases = state
+                .bases
+                .get(&d.host)
+                .cloned()
+                .unwrap_or_else(|| verify::default_bases(&d.host));
+            match verify::check(&state.strict, &d.host, &d.method, &d.token, &bases).await {
+                Ok(()) => {
+                    let _ = db::audit::record(
+                        &mut c,
+                        db::audit::Entry {
+                            workspace_id: Some(ws),
+                            user_id: None,
+                            action: "scan.verified_start",
+                            target: &claimed.target_host,
+                            ip_prefix: "",
+                            meta: serde_json::json!({ "scan_id": claimed.scan_id }),
+                        },
+                    )
+                    .await;
+                    return true;
+                }
+                Err(why) => {
+                    let _ = db::domains::record_check(&mut c, d.id, Some(&why)).await;
+                    let _ = db::audit::record(
+                        &mut c,
+                        db::audit::Entry {
+                            workspace_id: Some(ws),
+                            user_id: None,
+                            action: "domain.lost",
+                            target: &d.host,
+                            ip_prefix: "",
+                            meta: serde_json::json!({ "method": d.method }),
+                        },
+                    )
+                    .await;
+                    format!("Ownership couldn't be confirmed again, so this scan ran passive only. {why}")
+                }
+            }
+        }
+        _ => "This domain is no longer verified, so this scan ran passive only.".to_owned(),
+    };
+    let _ = q::downgrade(&state.pool, claimed.scan_id, &reason).await;
+    progress
+        .emit(Event::stage("verification", "failed", Some(reason)))
+        .await;
+    false
+}
+
 async fn scan(
     state: &State,
-    claimed: &q::Claimed,
+    claimed: &q::ClaimedScan,
     progress: &DbProgress,
 ) -> Result<(Outcome, Stack), String> {
     let preset = Preset::load(&claimed.preset_id).map_err(|e| e.to_string())?;
@@ -65,14 +132,15 @@ async fn scan(
     if scanner_core::opted_out(state.client.dns().as_ref(), &host).await {
         return Err("This site has opted out of Sealant scans.".into());
     }
+    let verified = claimed.verified && recheck(state, claimed, progress).await;
     // Unverified domains always get Gentle, whatever the preset says.
-    let intensity = if claimed.verified {
+    let intensity = if verified {
         preset.intensity
     } else {
         Intensity::Gentle
     };
     let http = Http::new(state.client.clone(), intensity, preset.max_requests);
-    let mut ctx = scanner_core::recon(target, http, claimed.verified, &preset, &state.http_port_for)
+    let mut ctx = scanner_core::recon(target, http, verified, &preset, &state.http_port_for)
         .await
         .map_err(|e| e.to_string())?;
     // Limits and opt-outs are per host: a redirect must not carry the scan to
@@ -109,7 +177,7 @@ async fn until_cancelled(pool: &PgPool, scan_id: Uuid) {
     }
 }
 
-async fn handle(state: Arc<State>, claimed: q::Claimed) {
+async fn handle(state: Arc<State>, claimed: q::ClaimedScan) {
     let progress = DbProgress {
         pool: state.pool.clone(),
         scan_id: claimed.scan_id,
@@ -192,19 +260,19 @@ async fn handle(state: Arc<State>, claimed: q::Claimed) {
 async fn main() -> anyhow::Result<()> {
     telemetry::init();
     let url = std::env::var("DATABASE_URL").context("DATABASE_URL is required")?;
-    let pool = db::connect(&url).await.context("connect to database")?;
-    db::MIGRATOR.run(&pool).await.context("run migrations")?;
+    db::migrate(&url).await.context("run migrations")?;
+    let pool = db::Pools::system_only(&url)
+        .await
+        .context("connect to database")?;
     let concurrency: usize = std::env::var("WORKER_CONCURRENCY")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(4);
 
     let dns: Arc<dyn Dns> = Arc::new(HickoryDns::from_system()?);
-    let builder = Client::builder(dns.clone())
-        .user_agent(user_agent())
-        .tolerate_bad_certs();
-    let (builder, checks_config, http_port_for) = lab::configure(builder, dns)?;
+    let (builder, checks_config, http_port_for, bases) = lab::configure(dns.clone(), &user_agent(), true)?;
     let client = builder.build()?;
+    let strict = lab::configure(dns, &user_agent(), false)?.0.build()?;
     let browser = BrowserSlot(tokio::sync::RwLock::new(
         start_browser(&client).await?.map(Arc::new),
     ));
@@ -212,6 +280,8 @@ async fn main() -> anyhow::Result<()> {
         pool: pool.clone(),
         browser,
         client,
+        strict,
+        bases,
         checks: checks::all(&checks_config),
         http_port_for,
         worker_id: format!("{}-{}", std::process::id(), Uuid::now_v7()),
@@ -238,10 +308,17 @@ async fn main() -> anyhow::Result<()> {
             permit = slots.clone().acquire_owned() => {
                 let Ok(permit) = permit else { break };
                 match q::claim(&state.pool, &state.worker_id).await {
-                    Ok(Some(claimed)) => {
+                    Ok(Some(q::Claimed::Scan(claimed))) => {
                         let state = state.clone();
                         tokio::spawn(async move {
                             handle(state, claimed).await;
+                            drop(permit);
+                        });
+                    }
+                    Ok(Some(q::Claimed::Verify { job_id, domain_id })) => {
+                        let state = state.clone();
+                        tokio::spawn(async move {
+                            verify_job(&state, job_id, domain_id).await;
                             drop(permit);
                         });
                     }
@@ -256,6 +333,46 @@ async fn main() -> anyhow::Result<()> {
     }
     tracing::info!("worker stopping");
     Ok(())
+}
+
+/// "Check now": looks for the token and records the result.
+async fn verify_job(state: &State, job_id: i64, domain_id: Uuid) {
+    let Ok(mut c) = state.pool.acquire().await else {
+        return;
+    };
+    let Ok(Some(d)) = db::domains::by_id(&mut c, domain_id).await else {
+        let _ = q::finish_job(&state.pool, job_id, Some("domain gone")).await;
+        return;
+    };
+    let bases = state
+        .bases
+        .get(&d.host)
+        .cloned()
+        .unwrap_or_else(|| verify::default_bases(&d.host));
+    let result = verify::check(&state.strict, &d.host, &d.method, &d.token, &bases).await;
+    let was_verified = d.verified_at.is_some();
+    let error = result.err();
+    if let Err(e) = db::domains::record_check(&mut c, d.id, error.as_deref()).await {
+        tracing::warn!(error = %e, "could not record verification");
+    }
+    let action = match (&error, was_verified) {
+        (None, _) => "domain.verified",
+        (Some(_), true) => "domain.lost",
+        (Some(_), false) => "domain.check_failed",
+    };
+    let _ = db::audit::record(
+        &mut c,
+        db::audit::Entry {
+            workspace_id: Some(d.workspace_id),
+            user_id: None,
+            action,
+            target: &d.host,
+            ip_prefix: "",
+            meta: serde_json::json!({ "method": d.method }),
+        },
+    )
+    .await;
+    let _ = q::finish_job(&state.pool, job_id, None).await;
 }
 
 /// The shared browser, relaunched when it has died, so one crashed Chromium

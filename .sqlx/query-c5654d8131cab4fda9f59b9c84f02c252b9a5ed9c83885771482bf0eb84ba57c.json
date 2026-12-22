@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "delete from invitations where workspace_id = $1 and email = $2 and accepted_at is null",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c5654d8131cab4fda9f59b9c84f02c252b9a5ed9c83885771482bf0eb84ba57c"
+}

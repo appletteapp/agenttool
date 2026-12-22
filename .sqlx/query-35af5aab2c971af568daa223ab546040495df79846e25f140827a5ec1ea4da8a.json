@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "update users set email_verified_at = coalesce(email_verified_at, now()) where id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "35af5aab2c971af568daa223ab546040495df79846e25f140827a5ec1ea4da8a"
+}

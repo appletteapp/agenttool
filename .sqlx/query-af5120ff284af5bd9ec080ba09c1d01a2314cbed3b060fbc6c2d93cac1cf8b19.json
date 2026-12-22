@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "delete from outbox where created_at < now() - interval '1 day'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "af5120ff284af5bd9ec080ba09c1d01a2314cbed3b060fbc6c2d93cac1cf8b19"
+}

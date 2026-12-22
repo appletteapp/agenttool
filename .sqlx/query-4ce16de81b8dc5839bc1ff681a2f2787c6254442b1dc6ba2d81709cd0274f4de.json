@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "set role sealant_system",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "4ce16de81b8dc5839bc1ff681a2f2787c6254442b1dc6ba2d81709cd0274f4de"
+}

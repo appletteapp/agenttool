@@ -350,3 +350,78 @@ Still open for M3 and later:
 - DOM XSS sinks in bundles (moves to M5 with reflected XSS). GraphQL introspection, Swagger docs, admin panels and subdomain takeover (docs/OPEN_QUESTIONS.md).
 - Router paths found in bundles are collected but not yet fed back into the crawl. Rendered crawls follow links and sitemap pages.
 - Guests can't pick the Vibe-coded app audit until accounts exist (M3). Guest Quick check analyses scripts without rendering.
+
+## 10. M3 plan: accounts, workspaces, verification, dashboard shell
+
+### Decisions
+
+- **Email: Resend** (user's choice). `POST https://api.resend.com/emails`, Bearer key, a required `User-Agent`, `Idempotency-Key`, through safe-http. Without `RESEND_API_KEY`, mail goes to an `outbox` table instead. Development and tests read the outbox, never the network.
+- **Sessions are our own table, not tower-sessions.** An opaque 256-bit token sits in the `__Host-sealant_session` cookie (HttpOnly, Secure, SameSite=Lax); the database stores only its SHA-256. Sessions expire after 30 days, or 14 days idle. Each session can be listed and revoked by id. A new session is issued at login and at 2FA completion. When a user's role changes, that user's other sessions are revoked.
+- **CSRF:** the existing Origin check, plus a per-session token. `GET /api/me` returns it, and every signed-in state change must send it as `X-CSRF-Token`.
+- **Passwords:** Argon2id (19 MiB, 2 iterations, 1 lane). New passwords are checked against Have I Been Pwned's range API, sending only the first 5 characters of the SHA-1 hash, with `Add-Padding: true`, through safe-http. If HIBP can't be reached, the password is accepted and the failure is logged.
+- **Email links:** one-time tokens for verifying an address, magic links and invites. 15 minutes for magic links, 24 hours for verify links, 7 days for invites. Stored hashed and single-use.
+- **OAuth:** GitHub and Google with `state` and S256 PKCE. Google also gets a `nonce`, which we check, along with `aud`, `iss` and `exp` in the ID token. That ID token comes straight from Google's token endpoint over TLS with our client secret, as Google's OIDC guide describes. Accounts are keyed on (provider, subject). An existing account is linked by email only when the provider says the email is verified and so does our account. Endpoint URLs can be overridden in debug builds so tests can use a fake provider. Each provider's sign-in button appears only when its keys are in `.env`.
+- **TOTP** (totp-rs, RFC 6238, 30 s, 6 digits, ±1 step). The secret is encrypted with XChaCha20-Poly1305 under `SEALANT_MASTER_KEY`, in a new small `crypto` crate that M4 extends to envelope encryption. When TOTP is on, login gives a session that can only finish 2FA until it does. Recovery codes come later (open question).
+- **Workspaces:** each sign-up gets a personal workspace. Team workspaces have Owner, Admin, Member and Viewer roles. Invites go by email to a verified address. The last owner can't leave or be demoted. When `require_owner_2fa` is on, owners without TOTP get "Turn on two-factor authentication to open this workspace".
+- **Row-level security:** tenant tables (`workspaces`, `memberships`, `scans`, `findings`, `scan_events`, `finding_tracks`, `domains`, `invitations`, `audit_log`) get `ENABLE` and `FORCE ROW LEVEL SECURITY`.
+  - The API keeps two pools. The **app pool** runs `SET ROLE sealant_app` (no BYPASSRLS) on every connection. Each request runs in a transaction that sets `app.user_id`, `app.workspace_ids` and `app.guest_session_id` with `set_config(..., true)`.
+  - The **system pool** is only for auth tables (`users`, `sessions`, `oauth_identities`, `email_tokens`, `outbox`), guest sessions and the shared per-host intake counters. Those tables aren't tenant data.
+  - The worker uses `sealant_worker` (BYPASSRLS) and touches only the scan or job it locked.
+  - A test runs a deliberately unscoped query through the app pool and expects to see only its own rows.
+- **Guest claim:** sign-up, login and OAuth sign-in with a guest cookie run one transaction. It moves that session's scans into the personal workspace, sets `expires_at` to 30 days, marks the guest session claimed and clears the cookie.
+- **Domain verification:** a domain gets a 128-bit token. The three methods are TXT `sealant-verify=<token>` (covers subdomains), `/.well-known/sealant-verify.txt`, or `<meta name="sealant-verify">` on the home page.
+  - The API never contacts target sites. "Check now" enqueues a `verify` job for the worker, which reports the result.
+  - Intake marks a scan verified when its host, or a parent with a verified TXT record, is verified.
+  - The worker re-checks the token at the start of every verified scan. If it's gone, the scan drops to passive, the domain is marked unverified, and the report says why.
+- **Redaction:** unverified scans stay as in M2. Verified scans add the exposed file's first lines with every value masked (`KEY=[masked]`). Secret values are never stored in any case.
+- **Audit log:** sign-in (success and failure), sign-out, password, TOTP and email changes, session revokes, workspace create and rename, member invite, join, role change and removal, the 2FA requirement, domain add, verify and loss, and verified scan starts. IP prefix and metadata only, never secrets.
+- **Limits:** in-memory per-IP and per-email limiters on login, sign-up, magic link and TOTP, with backoff. Signed-in free workspaces get 20 scans a day. The shared per-host limits stay.
+- **Dashboard shell (class components):** pages for sign in, sign up, magic link, check email and 2FA. Then `/app` (overview), `/app/scans`, `/app/scans/:id`, `/app/sites` (domains and the verification wizard), and `/app/settings` (profile, security, sessions, workspace members and 2FA requirement, audit log). A workspace switcher sits in the Rail. `withMediaQuery` arrives for phone layouts.
+
+### Build order
+
+1. Migrations: auth tables, workspaces, memberships, invitations, domains, audit_log, `scans.workspace_id`, roles and policies, outbox, email_tokens. Then the `crypto` crate.
+2. Auth core: sessions, CSRF, password sign-up, login and logout, email verification, magic link, HIBP, mailer, limiters.
+3. TOTP and the 2FA gate. Then OAuth with a fake-provider test.
+4. Workspaces, members, invites, roles, `require_owner_2fa`.
+5. The tenant transaction and app pool: move every scan route onto it. Then the IDOR suite and the RLS bypass test.
+6. Guest claim.
+7. Domains: verify jobs in the worker, the re-check before verified scans, verified redaction. Tests for each method against a vuln-lab fixture whose token the test sets.
+8. Audit log, then the frontend shell and pages, then e2e (sign up claims a guest scan, verify a lab domain, enrol TOTP).
+9. Docs, security review, report.
+
+### Checklist mapping
+
+| Item | Proven by |
+| --- | --- |
+| Guest scans move into the new account | API test and e2e |
+| IDOR suite | API tests: user B gets 404 on every `:id` route for user A's scan, domain, finding and workspace; the RLS bypass test |
+| Each verification method works and is re-checked | worker tests for TXT, file and meta; a test that removes the token mid-flight |
+| 2FA required for owners | API test and e2e |
+
+### Revisions after plan review
+
+- **Shared limits count every row.** The per-host limits (20 unverified scans a day, 3 at once) and the guest per-IP limit run on the system pool as `sealant_system` (BYPASSRLS), never through the app pool. Under `FORCE ROW LEVEL SECURITY` only superusers and BYPASSRLS roles skip policies, and the dev superuser would hide this. The verification lookup at intake uses an explicit `workspace_id = $ws`.
+  - Tests: two users together hit the per-host limit; a second guest from the same IP is refused; workspace B's scan of a host only A verified stays unverified.
+- **Scope to one workspace per request.** `app.workspace_ids` holds only the workspace the route acts on. For `/workspaces/:ws/...`, membership and role are checked and SQL still filters on `workspace_id`. For `/api/scans/:id`, the scan's workspace is looked up first, then the caller's role in it. The IDOR suite adds a user who is Admin in X and Viewer in Y.
+- **One 2FA gate for every sign-in path:** password, magic link, GitHub, Google, invite acceptance and email verification. A session that hasn't finished 2FA is refused everywhere except `/api/auth/totp/verify` and logout. TOTP gets 5 attempts per session, and a used time step can't be reused. **Recovery codes are in M3:** 10 single-use codes, Argon2-hashed, shown once.
+- **Whoever proves the address wins.** A verified OAuth sign-in, or verifying an email, clears a competing unverified account's password and sessions before linking. Invites need the signed-in user's verified email to match. Sign-up, magic link and password reset answer the same whether or not the address exists. Unknown-user logins still run Argon2 against a dummy hash.
+- **RLS mechanics:**
+  - Policies read `nullif(current_setting('app.workspace_ids', true), '')` and deny on NULL.
+  - Roles are created with `IF NOT EXISTS`, and default privileges are granted to `sealant_app`, sequences included.
+  - `findings`, `scan_events` and `finding_tracks` are scoped through their parent scan.
+  - SSE opens a short tenant transaction per poll.
+  - Each of these has a test, including a reused connection without the setting.
+- **Domain verification:**
+  - File and meta checks use a certificate-checking client and refuse redirects to another host.
+  - Only TXT covers subdomains. Re-checks use the method the domain was verified with.
+  - "Check now" is limited per domain.
+  - Free workspaces get 1 verified domain (docs/PLANS.md).
+- **Test-only code** (the outbox reader route, OAuth endpoint overrides) sits behind the `vuln-lab` feature, and `scripts/check-guards.sh` proves release builds lack it. OAuth, Resend and HIBP use a strict client that checks certificates.
+- **Tokens stay out of URLs and logs.**
+  - Magic-link, verify and invite tokens travel in the URL fragment, which the page POSTs.
+  - The redaction list adds `code`, `code_verifier`, `client_secret`, `state`, `totp`, `recovery_code` and `token`.
+  - OAuth `state`, the PKCE verifier and the nonce are bound to the browser by a short-lived `__Host-` cookie holding a hash.
+  - Resend tracking is off.
+- **Plan limits from docs/PLANS.md:** Free gets 15 scans a month, 1 verified domain, Quick check plus the Vibe-coded audit, and 30 days of history.
+- **TOTP secrets** are encrypted with the user id as associated data.

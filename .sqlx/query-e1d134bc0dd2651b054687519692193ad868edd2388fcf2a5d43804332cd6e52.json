@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "update sessions set mfa_attempts = mfa_attempts + 1 where id = $1 and mfa_attempts < $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e1d134bc0dd2651b054687519692193ad868edd2388fcf2a5d43804332cd6e52"
+}

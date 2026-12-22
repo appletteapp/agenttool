@@ -1,10 +1,17 @@
 //! Sealant HTTP API. Never touches target sites: only the worker does.
 
+mod account;
+mod auth;
 mod error;
 mod guest;
+mod limits;
+mod mail;
 mod net;
+mod oauth;
+mod password;
 mod scans;
 mod turnstile;
+mod workspaces;
 
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
@@ -15,9 +22,8 @@ use axum::{
     http::{Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
 };
-use db::PgPool;
 use safe_http::{Client, Dns, HickoryDns};
 use serde_json::json;
 use tower_http::{
@@ -28,7 +34,15 @@ use tower_http::{
 };
 
 pub struct AppState {
-    pub pool: PgPool,
+    pub pools: db::Pools,
+    /// Seals TOTP secrets and OAuth sign-in state (SEALANT_MASTER_KEY).
+    pub sealer: crypto::Sealer,
+    pub mailer: Arc<dyn mail::Mailer>,
+    pub breached: Arc<dyn password::Breached>,
+    pub oauth: oauth::Providers,
+    pub limits: limits::Limits,
+    /// Argon2 hash of a random value, verified for unknown addresses.
+    pub dummy_hash: String,
     /// For intake only: URL rules and DNS answers. Never fetches targets.
     pub scanner_policy: Client,
     pub turnstile: Arc<dyn turnstile::Verify>,
@@ -47,11 +61,49 @@ pub fn app(state: AppStateRef) -> Router {
         .route("/config", get(config))
         .route("/presets", get(scans::presets))
         .route("/guest/session", post(guest::create_session))
+        .route("/guest/claim", post(account::claim_guest))
+        .route("/auth/signup", post(account::signup))
+        .route("/auth/login", post(account::login))
+        .route("/auth/logout", post(account::logout))
+        .route("/auth/magic-link", post(account::magic_link))
+        .route("/auth/consume", post(account::consume))
+        .route("/auth/password", post(account::change_password))
+        .route("/auth/totp/setup", post(account::totp_setup))
+        .route("/auth/totp/enable", post(account::totp_enable))
+        .route("/auth/totp/disable", post(account::totp_disable))
+        .route("/auth/totp/verify", post(account::totp_verify))
+        .route("/auth/oauth/{provider}/start", get(oauth::start))
+        .route("/auth/oauth/{provider}/callback", get(oauth::callback))
+        .route("/me", get(account::me))
+        .route("/me/audit", get(account::my_audit))
+        .route("/sessions", get(account::sessions))
+        .route("/sessions/{id}", delete(account::revoke_session))
+        .route("/invites/accept", post(workspaces::accept_invite))
+        .route("/workspaces", get(workspaces::list).post(workspaces::create))
+        .route("/workspaces/{ws}", get(workspaces::get).patch(workspaces::patch))
+        .route("/workspaces/{ws}/members", get(workspaces::members))
+        .route(
+            "/workspaces/{ws}/members/{user}",
+            axum::routing::patch(workspaces::set_role).delete(workspaces::remove_member),
+        )
+        .route("/workspaces/{ws}/invites", post(workspaces::invite))
+        .route("/workspaces/{ws}/invites/{id}", delete(workspaces::revoke_invite))
+        .route("/workspaces/{ws}/audit", get(workspaces::audit_log))
+        .route("/workspaces/{ws}/scans", get(scans::list))
+        .route(
+            "/workspaces/{ws}/domains",
+            get(workspaces::domains).post(workspaces::add_domain),
+        )
+        .route("/workspaces/{ws}/domains/{id}", delete(workspaces::delete_domain))
+        .route(
+            "/workspaces/{ws}/domains/{id}/check",
+            post(workspaces::check_domain),
+        )
         .route("/scans", post(scans::create))
         .route("/scans/{id}", get(scans::get))
         .route("/scans/{id}/events", get(scans::events))
-        .route("/scans/{id}/cancel", post(scans::cancel))
-        .layer(middleware::from_fn_with_state(state.clone(), same_origin_writes));
+        .route("/scans/{id}/cancel", post(scans::cancel));
+    let api = lab_routes(api).layer(middleware::from_fn_with_state(state.clone(), same_origin_writes));
     Router::new()
         .route("/healthz", get(healthz))
         .nest("/api", api)
@@ -61,13 +113,16 @@ pub fn app(state: AppStateRef) -> Router {
             StatusCode::REQUEST_TIMEOUT,
             Duration::from_secs(30),
         ))
-        .layer(TraceLayer::new_for_http())
+        // Paths only: query strings can carry OAuth codes and state.
+        .layer(TraceLayer::new_for_http().make_span_with(|req: &axum::http::Request<axum::body::Body>| {
+            tracing::info_span!("request", method = %req.method(), path = %req.uri().path())
+        }))
         .layer(PropagateRequestIdLayer::x_request_id())
         .layer(SetRequestIdLayer::x_request_id(MakeRequestUuid))
 }
 
 async fn healthz(State(s): State<AppStateRef>) -> Response {
-    match sqlx_ping(&s.pool).await {
+    match sqlx_ping(&s.pools.system).await {
         true => Json(json!({ "status": "ok" })).into_response(),
         false => (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -77,17 +132,44 @@ async fn healthz(State(s): State<AppStateRef>) -> Response {
     }
 }
 
-async fn sqlx_ping(pool: &PgPool) -> bool {
+async fn sqlx_ping(pool: &db::PgPool) -> bool {
     pool.acquire().await.is_ok()
 }
 
 async fn config(State(s): State<AppStateRef>) -> Json<serde_json::Value> {
-    Json(json!({ "turnstile_site_key": s.turnstile_site_key }))
+    Json(json!({ "turnstile_site_key": s.turnstile_site_key, "oauth": s.oauth.enabled() }))
 }
 
-/// CSRF defence for M1 (no login yet): every non-GET request must carry an
-/// Origin header equal to the app's own origin. SameSite=Lax cookies and
-/// JSON-only bodies are the other two layers.
+/// Test-only routes (vuln-lab feature, debug builds): e2e tests read the
+/// mail that the outbox kept instead of sending.
+fn lab_routes(api: Router<AppStateRef>) -> Router<AppStateRef> {
+    #[cfg(feature = "vuln-lab")]
+    if std::env::var("SEALANT_VULN_LAB").as_deref() == Ok("1") {
+        return api.route("/dev/outbox", get(dev_outbox));
+    }
+    api
+}
+
+#[cfg(feature = "vuln-lab")]
+#[derive(serde::Deserialize)]
+struct OutboxQuery {
+    to: String,
+}
+
+#[cfg(feature = "vuln-lab")]
+async fn dev_outbox(
+    State(s): State<AppStateRef>,
+    axum::extract::Query(q): axum::extract::Query<OutboxQuery>,
+) -> Result<Json<serde_json::Value>, error::ApiError> {
+    let mut c = s.pools.system.acquire().await?;
+    let mail = db::auth::outbox_latest(&mut c, &q.to.to_lowercase()).await?;
+    Ok(Json(json!(mail)))
+}
+
+/// CSRF defence, first layer: every non-GET request must carry an Origin
+/// header equal to the app's own origin. Signed-in writes also need the
+/// session's CSRF token (auth.rs); SameSite=Lax cookies and JSON-only bodies
+/// are further layers.
 async fn same_origin_writes(State(s): State<AppStateRef>, req: Request, next: Next) -> Response {
     if req.method() != Method::GET && req.method() != Method::HEAD {
         let ok =
@@ -105,13 +187,48 @@ async fn main() -> anyhow::Result<()> {
     telemetry::init();
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     let db_url = env("DATABASE_URL").context("DATABASE_URL is required")?;
-    let pool = db::connect(&db_url).await.context("connect to database")?;
-    db::MIGRATOR.run(&pool).await.context("run migrations")?;
+    db::migrate(&db_url).await.context("run migrations")?;
+    let pools = db::Pools::connect(&db_url).await.context("connect to database")?;
 
     let dns: Arc<dyn Dns> = Arc::new(HickoryDns::from_system()?);
     let app_origin = env("APP_ORIGIN").context("APP_ORIGIN is required, e.g. http://127.0.0.1:5173")?;
+    let sealer = crypto::Sealer::from_base64(
+        &env("SEALANT_MASTER_KEY").context("SEALANT_MASTER_KEY is required: 32 random bytes, base64")?,
+    )?;
+    // Certificate-checking client for calls that carry credentials.
+    let strict = Client::builder(dns.clone()).user_agent("Sealant/1.0").build()?;
+    let mailer: Arc<dyn mail::Mailer> = match env("RESEND_API_KEY") {
+        Some(api_key) => Arc::new(mail::Resend {
+            client: strict.clone(),
+            api_key,
+            from: env("MAIL_FROM").context("MAIL_FROM is required with RESEND_API_KEY")?,
+        }),
+        None => {
+            tracing::warn!("RESEND_API_KEY not set: email goes to the outbox table, not to people");
+            Arc::new(mail::Outbox {
+                pool: pools.system.clone(),
+            })
+        }
+    };
+    let oauth = oauth::Providers {
+        github: env("GITHUB_CLIENT_ID")
+            .zip(env("GITHUB_CLIENT_SECRET"))
+            .and_then(|(id, secret)| oauth::Provider::github(id, secret)),
+        google: env("GOOGLE_CLIENT_ID")
+            .zip(env("GOOGLE_CLIENT_SECRET"))
+            .and_then(|(id, secret)| oauth::Provider::google(id, secret)),
+        client: Some(strict.clone()),
+    };
     let state = AppState {
-        pool,
+        pools,
+        sealer,
+        mailer,
+        breached: Arc::new(password::Hibp {
+            client: strict.clone(),
+        }),
+        oauth,
+        limits: limits::Limits::default(),
+        dummy_hash: password::dummy_hash(),
         scanner_policy: lab_or(Client::builder(dns.clone()), dns.clone())?.build()?,
         turnstile: turnstile::from_env(Client::builder(dns).build()?, &app_origin)?,
         turnstile_site_key: env("TURNSTILE_SITE_KEY").unwrap_or_default(),
@@ -149,7 +266,7 @@ fn lab_or(builder: safe_http::ClientBuilder, dns: Arc<dyn Dns>) -> anyhow::Resul
             .and_then(|v| v.parse().ok())
             .unwrap_or(4101);
         tracing::warn!(base, "vuln-lab mode: lab hosts accepted at intake");
-        return Ok(vuln_lab::scanner_client(base, dns)?.0);
+        return Ok(vuln_lab::scanner_client(base, dns, false)?.0);
     }
     let _ = dns;
     Ok(builder)

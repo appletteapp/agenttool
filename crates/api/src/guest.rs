@@ -5,8 +5,8 @@ use std::net::SocketAddr;
 
 use axum::{
     Json,
-    extract::{ConnectInfo, FromRequestParts, State},
-    http::{HeaderMap, HeaderValue, header, request::Parts},
+    extract::{ConnectInfo, State},
+    http::{HeaderMap, HeaderValue, header},
     response::{IntoResponse, Response},
 };
 use serde::Deserialize;
@@ -42,7 +42,8 @@ pub async fn create_session(
     let mut raw = [0u8; 32];
     getrandom::fill(&mut raw).map_err(|_| ApiError::Internal)?;
     let token = hex::encode(raw);
-    let guest = db::guests::create(&s.pool, &Sha256::digest(&token), &net::prefix(ip)).await?;
+    let mut c = s.pools.system.acquire().await?;
+    let guest = db::guests::create(&mut c, &Sha256::digest(&token), &net::prefix(ip)).await?;
     let cookie = format!(
         "{COOKIE}={token}; Path=/; Max-Age={}; HttpOnly; Secure; SameSite=Lax",
         db::guests::GUEST_HOURS * 3600
@@ -59,30 +60,13 @@ pub async fn create_session(
     Ok(res)
 }
 
-/// The caller's guest session, from the cookie. Rejects with 401 if missing or expired.
-pub struct Guest {
-    pub id: Uuid,
-}
-
-impl FromRequestParts<AppStateRef> for Guest {
-    type Rejection = ApiError;
-
-    async fn from_request_parts(parts: &mut Parts, s: &AppStateRef) -> Result<Self, Self::Rejection> {
-        let token = parts
-            .headers
-            .get_all(header::COOKIE)
-            .iter()
-            .filter_map(|v| v.to_str().ok())
-            .flat_map(|v| v.split(';'))
-            .find_map(|c| c.trim().strip_prefix(COOKIE).and_then(|r| r.strip_prefix('=')))
-            .filter(|t| t.len() == 64)
-            .ok_or(ApiError::Unauthorized(
-                "Your guest session has ended. Reload the page to start a new one.",
-            ))?;
-        let guest = db::guests::find(&s.pool, &Sha256::digest(token)).await?;
-        let guest = guest.ok_or(ApiError::Unauthorized(
-            "Your guest session has ended. Reload the page to start a new one.",
-        ))?;
-        Ok(Guest { id: guest.id })
-    }
+/// The browser's guest session, if its cookie is present and live.
+pub async fn from_cookie(headers: &HeaderMap, s: &AppStateRef) -> Result<Option<Uuid>, ApiError> {
+    let Some(token) = crate::auth::cookie_value(headers, COOKIE).filter(|t| t.len() == 64) else {
+        return Ok(None);
+    };
+    let mut c = s.pools.system.acquire().await?;
+    Ok(db::guests::find(&mut c, &Sha256::digest(token))
+        .await?
+        .map(|g| g.id))
 }

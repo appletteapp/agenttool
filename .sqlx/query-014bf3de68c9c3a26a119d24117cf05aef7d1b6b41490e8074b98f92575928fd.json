@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "update email_tokens set used_at = now()\n         where token_hash = $1 and purpose = $2 and used_at is null and expires_at > now()\n         returning email, password_hash",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "email",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "email_tokens",
+            "name": "email"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "password_hash",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "email_tokens",
+            "name": "password_hash"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bytea",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "014bf3de68c9c3a26a119d24117cf05aef7d1b6b41490e8074b98f92575928fd"
+}

@@ -9,6 +9,7 @@ pub mod firebase_app;
 pub mod next_app;
 pub mod osv;
 mod tls;
+pub mod verify_site;
 pub mod vite_supabase;
 
 use std::{
@@ -38,6 +39,8 @@ pub enum App {
     Chatbot,
     /// The fake OSV.dev API. Not a scan target; one instance, listed as Clean.
     Osv,
+    /// A site to verify (Clean), and one that redirects away (Vulnerable).
+    Verify,
 }
 
 #[derive(Debug, Clone)]
@@ -100,6 +103,14 @@ const LAYOUT: &[(App, Twin, &str, u16, Option<u16>)] = &[
     (App::Chatbot, Twin::Vulnerable, "chat.vuln-lab.test", 8, None),
     (App::Chatbot, Twin::Clean, "chat-clean.vuln-lab.test", 9, None),
     (App::Osv, Twin::Clean, "osv.vuln-lab.test", 12, None),
+    (App::Verify, Twin::Clean, "verify.vuln-lab.test", 13, None),
+    (
+        App::Verify,
+        Twin::Vulnerable,
+        "verify-redirect.vuln-lab.test",
+        14,
+        None,
+    ),
 ];
 
 /// A host that opts out of scanning with DNS TXT `sealant-optout`.
@@ -186,10 +197,12 @@ pub fn ca_path() -> std::path::PathBuf {
 
 /// A safe-http client builder that may reach a lab running at `base` (started
 /// by `cargo run -p vuln-lab`): lab names answered locally, exact lab
-/// (host, port) pairs allowed, lab CA trusted. Returns the CA and port map too.
+/// (host, port) pairs allowed, lab CA trusted. `tolerate_bad_certs` for the
+/// scanner's content fetches only. Returns the CA and port map too.
 pub fn scanner_client(
     base: u16,
     fallback_dns: std::sync::Arc<dyn safe_http::Dns>,
+    tolerate_bad_certs: bool,
 ) -> anyhow::Result<(safe_http::ClientBuilder, String, HashMap<u16, u16>)> {
     let fixtures = layout(base);
     let ca = std::fs::read_to_string(ca_path()).with_context(|| {
@@ -203,9 +216,10 @@ pub fn scanner_client(
         local: dns(),
         fallback: fallback_dns,
     });
-    let mut b = safe_http::Client::builder(dns)
-        .user_agent("SealantScanner/1.0 (vuln-lab)")
-        .tolerate_bad_certs();
+    let mut b = safe_http::Client::builder(dns).user_agent("SealantScanner/1.0 (vuln-lab)");
+    if tolerate_bad_certs {
+        b = b.tolerate_bad_certs();
+    }
     for (host, port) in targets(&fixtures) {
         b = b.allow_lab_target(host, port);
     }
@@ -245,14 +259,14 @@ impl Lab {
                 let tls = bind(off).await?;
                 fx.https_port = Some(tls.local_addr()?.port());
                 let cfg = certs.server_config(host, twin)?;
-                servers.spawn(tls::serve(tls, router(&fx, Scheme::Https), cfg));
+                servers.spawn(tls::serve(tls, router(&fx, Scheme::Https, &fixtures), cfg));
             }
             let http_router = match fx.https_port {
                 // The clean Express twin only redirects plain HTTP to HTTPS.
                 Some(p) if app == App::ExpressApi && twin == Twin::Clean => {
                     express_api::redirect_to_https(host, p)
                 }
-                _ => router(&fx, Scheme::Http),
+                _ => router(&fx, Scheme::Http, &fixtures),
             };
             servers.spawn(async move {
                 let _ = axum::serve(http, http_router).await;
@@ -296,13 +310,37 @@ impl Lab {
     }
 }
 
+/// The redirecting verify twin sends visitors to the plain verify site,
+/// which LAYOUT binds first.
+fn verify_redirect_target(bound: &[Fixture]) -> Option<String> {
+    bound
+        .iter()
+        .find(|f| f.app == App::Verify && f.twin == Twin::Clean)
+        .map(Fixture::http_url)
+}
+
+/// Base URLs per lab host (https first), for code that addresses a host
+/// without a port, such as domain verification.
+pub fn bases(fixtures: &[Fixture]) -> HashMap<String, Vec<safe_http::Url>> {
+    fixtures
+        .iter()
+        .map(|f| {
+            let urls = [f.url(), f.http_url()]
+                .iter()
+                .filter_map(|u| safe_http::Url::parse(u).ok())
+                .collect();
+            (f.host.to_owned(), urls)
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scheme {
     Http,
     Https,
 }
 
-fn router(fx: &Fixture, scheme: Scheme) -> Router {
+fn router(fx: &Fixture, scheme: Scheme, bound: &[Fixture]) -> Router {
     match fx.app {
         App::ExpressApi => express_api::router(fx.twin, scheme),
         App::ViteSupabase => vite_supabase::router(fx.twin, fx.http_url().trim_end_matches('/')),
@@ -310,5 +348,6 @@ fn router(fx: &Fixture, scheme: Scheme) -> Router {
         App::Firebase => firebase_app::router(fx.twin),
         App::Chatbot => chatbot::router(fx.twin),
         App::Osv => osv::router(),
+        App::Verify => verify_site::router(fx.twin, verify_redirect_target(bound)),
     }
 }

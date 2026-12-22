@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "insert into workspaces (id, name, kind) values ($1, 'Personal', 'personal')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6faffe482b871fde05ac4c9dc5ea0c04def3aa8b6928709c70b7c0014c1baed0"
+}

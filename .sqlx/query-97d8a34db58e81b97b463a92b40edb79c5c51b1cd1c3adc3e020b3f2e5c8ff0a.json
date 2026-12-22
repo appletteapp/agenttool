@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "update users set totp_last_step = $2\n         where id = $1 and (totp_last_step is null or totp_last_step < $2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "97d8a34db58e81b97b463a92b40edb79c5c51b1cd1c3adc3e020b3f2e5c8ff0a"
+}

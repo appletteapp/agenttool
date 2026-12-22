@@ -34,8 +34,17 @@ services:
       TRUSTED_PROXY: 172.30.0.10
       TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:?set TURNSTILE_SITE_KEY in .env}
       TURNSTILE_SECRET: ${TURNSTILE_SECRET:?set TURNSTILE_SECRET in .env}
+      SEALANT_MASTER_KEY: ${SEALANT_MASTER_KEY:?set SEALANT_MASTER_KEY in .env}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      MAIL_FROM: ${MAIL_FROM:-}
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
     depends_on:
       postgres: { condition: service_healthy }
+    # edge has a route out: Turnstile, Resend, Have I Been Pwned and OAuth
+    # providers, all through safe-http.
     networks: [edge, db]
     read_only: true
     cap_drop: [ALL]

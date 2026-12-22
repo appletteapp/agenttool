@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use anyhow::Context;
-use safe_http::{Client, HickoryDns, proxy};
+use safe_http::{HickoryDns, proxy};
 
 #[path = "../lab.rs"]
 mod lab;
@@ -15,7 +15,8 @@ async fn main() -> anyhow::Result<()> {
     telemetry::init();
     let listen = std::env::var("EGRESS_LISTEN").unwrap_or_else(|_| "0.0.0.0:3128".into());
     let dns: Arc<dyn safe_http::Dns> = Arc::new(HickoryDns::from_system()?);
-    let (builder, _, _) = lab::configure(Client::builder(dns.clone()), dns)?;
+    // The browser checks certificates itself; the proxy only tunnels.
+    let (builder, _, _, _) = lab::configure(dns, "SealantScanner/1.0", true)?;
     let client = builder.build()?;
     let listener = tokio::net::TcpListener::bind(&listen)
         .await

@@ -19,6 +19,7 @@ async-trait = "0.1"
 browser = { version = "0.1.0", path = "../browser" }
 checks = { path = "../checks" }
 db = { path = "../db" }
+regex = "1.13.2"
 safe-http = { path = "../safe-http" }
 scanner-core = { path = "../scanner-core" }
 serde_json = "1.0.157"
@@ -27,3 +28,9 @@ tokio = { version = "1.55.0", features = ["macros", "rt-multi-thread", "signal",
 tracing = "0.1.45"
 uuid = { version = "1.29.3", features = ["v7"] }
 vuln-lab = { path = "../../fixtures/vuln-lab", optional = true }
+
+[dev-dependencies]
+safe-http = { path = "../safe-http", features = ["vuln-lab"] }
+vuln-lab = { path = "../../fixtures/vuln-lab" }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "macros", "migrate"] }
+time = "0.3"

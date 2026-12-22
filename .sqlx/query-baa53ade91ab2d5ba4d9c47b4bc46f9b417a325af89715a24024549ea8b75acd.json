@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "select id, target_url, preset_id, verified, status, error, score, grade, summary, requests_made, stack,\n                created_at, started_at, finished_at, expires_at\n         from scans where id = $1 and guest_session_id = $2 and expires_at > now()",
+  "query": "select id, workspace_id, target_url, preset_id, verified, status, error, downgraded_reason, score, grade,\n                summary, requests_made, stack, created_at, started_at, finished_at, expires_at\n         from scans where id = $1 and expires_at > now()\n           and (guest_session_id = $2 or workspace_id = $3)",
   "describe": {
     "columns": [
       {
@@ -16,6 +16,17 @@
       },
       {
         "ordinal": 1,
+        "name": "workspace_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "scans",
+            "name": "workspace_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
         "name": "target_url",
         "type_info": "Text",
         "origin": {
@@ -26,7 +37,7 @@
         }
       },
       {
-        "ordinal": 2,
+        "ordinal": 3,
         "name": "preset_id",
         "type_info": "Text",
         "origin": {
@@ -37,7 +48,7 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 4,
         "name": "verified",
         "type_info": "Bool",
         "origin": {
@@ -48,7 +59,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 5,
         "name": "status",
         "type_info": "Text",
         "origin": {
@@ -59,7 +70,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 6,
         "name": "error",
         "type_info": "Text",
         "origin": {
@@ -70,7 +81,18 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 7,
+        "name": "downgraded_reason",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "scans",
+            "name": "downgraded_reason"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
         "name": "score",
         "type_info": "Int2",
         "origin": {
@@ -81,7 +103,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 9,
         "name": "grade",
         "type_info": "Text",
         "origin": {
@@ -92,7 +114,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 10,
         "name": "summary",
         "type_info": "Text",
         "origin": {
@@ -103,7 +125,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 11,
         "name": "requests_made",
         "type_info": "Int4",
         "origin": {
@@ -114,7 +136,7 @@
         }
       },
       {
-        "ordinal": 10,
+        "ordinal": 12,
         "name": "stack",
         "type_info": "Jsonb",
         "origin": {
@@ -125,7 +147,7 @@
         }
       },
       {
-        "ordinal": 11,
+        "ordinal": 13,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -136,7 +158,7 @@
         }
       },
       {
-        "ordinal": 12,
+        "ordinal": 14,
         "name": "started_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -147,7 +169,7 @@
         }
       },
       {
-        "ordinal": 13,
+        "ordinal": 15,
         "name": "finished_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -158,7 +180,7 @@
         }
       },
       {
-        "ordinal": 14,
+        "ordinal": 16,
         "name": "expires_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -172,15 +194,18 @@
     "parameters": {
       "Left": [
         "Uuid",
+        "Uuid",
         "Uuid"
       ]
     },
     "nullable": [
       false,
+      true,
       false,
       false,
       false,
       false,
+      true,
       true,
       true,
       true,
@@ -193,5 +218,5 @@
       false
     ]
   },
-  "hash": "6f31f3744d548e2315dc3cf8b9e767c3347215160cfae3d0600bef332b821072"
+  "hash": "baa53ade91ab2d5ba4d9c47b4bc46f9b417a325af89715a24024549ea8b75acd"
 }

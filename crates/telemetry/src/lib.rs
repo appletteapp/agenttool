@@ -15,7 +15,7 @@ use tracing_subscriber::{
     registry::LookupSpan,
 };
 
-const SENSITIVE: [&str; 8] = [
+const SENSITIVE: [&str; 13] = [
     "authorization",
     "cookie",
     "api_key",
@@ -24,6 +24,11 @@ const SENSITIVE: [&str; 8] = [
     "token",
     "secret",
     "set-cookie",
+    "code",
+    "verifier",
+    "state",
+    "totp",
+    "recovery",
 ];
 
 pub fn is_sensitive(field: &str) -> bool {

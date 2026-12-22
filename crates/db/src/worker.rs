@@ -9,12 +9,19 @@ pub const STALE_LOCK_MINUTES: f64 = 12.0;
 /// A scan whose worker died is tried at most this many times in total.
 pub const MAX_ATTEMPTS: i32 = 3;
 
-pub struct Claimed {
+pub struct ClaimedScan {
     pub job_id: i64,
     pub scan_id: Uuid,
+    pub workspace_id: Option<Uuid>,
     pub target_url: String,
+    pub target_host: String,
     pub preset_id: String,
     pub verified: bool,
+}
+
+pub enum Claimed {
+    Scan(ClaimedScan),
+    Verify { job_id: i64, domain_id: Uuid },
 }
 
 /// Claims the oldest runnable job with FOR UPDATE SKIP LOCKED, and reclaims
@@ -22,7 +29,7 @@ pub struct Claimed {
 pub async fn claim(pool: &PgPool, worker: &str) -> Result<Option<Claimed>, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let job = sqlx::query!(
-        "select j.id, j.scan_id from jobs j
+        "select j.id, j.kind, j.scan_id, j.domain_id from jobs j
          where (j.status = 'queued' and j.run_after <= now())
             or (j.status = 'running' and j.locked_at < now() - make_interval(mins => $1::float8::int)
                 and j.attempts < $2)
@@ -45,11 +52,28 @@ pub async fn claim(pool: &PgPool, worker: &str) -> Result<Option<Claimed>, sqlx:
     )
     .execute(&mut *tx)
     .await?;
+    if let (Some(domain_id), "verify") = (job.domain_id, job.kind.as_str()) {
+        tx.commit().await?;
+        return Ok(Some(Claimed::Verify {
+            job_id: job.id,
+            domain_id,
+        }));
+    }
+    let Some(scan_id) = job.scan_id else {
+        sqlx::query!(
+            "update jobs set status = 'failed', last_error = 'no target' where id = $1",
+            job.id
+        )
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        return Ok(None);
+    };
     let scan = sqlx::query!(
         "update scans set status = 'running', started_at = now()
          where id = $1 and status in ('queued', 'running')
-         returning target_url, preset_id, verified",
-        job.scan_id
+         returning workspace_id, target_url, target_host, preset_id, verified",
+        scan_id
     )
     .fetch_optional(&mut *tx)
     .await?;
@@ -62,13 +86,40 @@ pub async fn claim(pool: &PgPool, worker: &str) -> Result<Option<Claimed>, sqlx:
         return Ok(None);
     };
     tx.commit().await?;
-    Ok(Some(Claimed {
+    Ok(Some(Claimed::Scan(ClaimedScan {
         job_id: job.id,
-        scan_id: job.scan_id,
+        scan_id,
+        workspace_id: scan.workspace_id,
         target_url: scan.target_url,
+        target_host: scan.target_host,
         preset_id: scan.preset_id,
         verified: scan.verified,
-    }))
+    })))
+}
+
+/// Ends a verify job.
+pub async fn finish_job(pool: &PgPool, job_id: i64, error: Option<&str>) -> Result<(), sqlx::Error> {
+    sqlx::query!(
+        "update jobs set status = case when $2::text is null then 'done' else 'failed' end, last_error = $2
+         where id = $1",
+        job_id,
+        error
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// The verified scan lost its verification: run it as passive and say why.
+pub async fn downgrade(pool: &PgPool, scan_id: Uuid, reason: &str) -> Result<(), sqlx::Error> {
+    sqlx::query!(
+        "update scans set verified = false, downgraded_reason = $2 where id = $1",
+        scan_id,
+        reason
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 pub async fn event(
@@ -213,7 +264,10 @@ pub async fn fail_abandoned(pool: &PgPool) -> Result<u64, sqlx::Error> {
         MAX_ATTEMPTS
     )
     .fetch_all(&mut *tx)
-    .await?;
+    .await?
+    .into_iter()
+    .flatten()
+    .collect();
     sqlx::query!(
         "update scans set status = 'failed', error = 'The scan stopped unexpectedly. Try again.', finished_at = now()
          where id = any($1) and status = 'running'",
@@ -225,7 +279,8 @@ pub async fn fail_abandoned(pool: &PgPool) -> Result<u64, sqlx::Error> {
     Ok(scans.len() as u64)
 }
 
-/// Deletes expired guest reports and sessions (docs/SPEC.md: guest reports live 24 hours).
+/// Deletes expired reports (24 hours for guests, the plan's history for
+/// workspaces), guest sessions, sessions and one-time tokens.
 pub async fn delete_expired(pool: &PgPool) -> Result<u64, sqlx::Error> {
     let scans = sqlx::query!("delete from scans where expires_at < now()")
         .execute(pool)
@@ -234,6 +289,8 @@ pub async fn delete_expired(pool: &PgPool) -> Result<u64, sqlx::Error> {
     sqlx::query!("delete from guest_sessions where expires_at < now()")
         .execute(pool)
         .await?;
+    let mut c = pool.acquire().await?;
+    crate::auth::delete_expired(&mut c).await?;
     Ok(scans)
 }
 
@@ -243,18 +300,27 @@ mod tests {
     use crate::{guests, scans};
 
     async fn enqueue(pool: &PgPool, host: &str) -> Uuid {
-        let g = guests::create(pool, host.as_bytes(), &format!("{host}/32"))
+        let mut c = pool.acquire().await.unwrap();
+        let g = guests::create(&mut c, host.as_bytes(), &format!("{host}/32"))
             .await
             .unwrap();
         let s = scans::NewScan {
-            guest_id: g.id,
+            owner: scans::Owner::Guest(g.id),
             ip_prefix: &format!("{host}/32"),
             target_url: "https://site.example/",
             target_host: host,
             preset_id: "quick-check",
+            verified: false,
             expires_at: time::OffsetDateTime::now_utc() + time::Duration::hours(24),
         };
-        scans::create_guest_scan(pool, s).await.unwrap()
+        scans::create(&mut c, s).await.unwrap()
+    }
+
+    fn scan_id(c: Option<Claimed>) -> Uuid {
+        match c {
+            Some(Claimed::Scan(s)) => s.scan_id,
+            _ => panic!("expected a scan job"),
+        }
     }
 
     #[sqlx::test(migrator = "crate::MIGRATOR")]
@@ -262,7 +328,7 @@ mod tests {
         let a = enqueue(&pool, "a.example").await;
         let b = enqueue(&pool, "b.example").await;
         let (x, y) = tokio::join!(claim(&pool, "w1"), claim(&pool, "w2"));
-        let mut got = vec![x.unwrap().unwrap().scan_id, y.unwrap().unwrap().scan_id];
+        let mut got = vec![scan_id(x.unwrap()), scan_id(y.unwrap())];
         got.sort();
         let mut want = vec![a, b];
         want.sort();
@@ -306,12 +372,12 @@ mod tests {
     #[sqlx::test(migrator = "crate::MIGRATOR")]
     async fn stale_locks_are_reclaimed(pool: PgPool) {
         let id = enqueue(&pool, "d.example").await;
-        assert_eq!(claim(&pool, "dead").await.unwrap().unwrap().scan_id, id);
+        assert_eq!(scan_id(claim(&pool, "dead").await.unwrap()), id);
         assert!(claim(&pool, "w2").await.unwrap().is_none());
         sqlx::query!("update jobs set locked_at = now() - interval '13 minutes'")
             .execute(&pool)
             .await
             .unwrap();
-        assert_eq!(claim(&pool, "w2").await.unwrap().unwrap().scan_id, id);
+        assert_eq!(scan_id(claim(&pool, "w2").await.unwrap()), id);
     }
 }

@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "update scans set status = 'cancelled', finished_at = now()\n         where id = $1 and (guest_session_id = $2 or workspace_id = $3) and status in ('queued', 'running')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e3e674108dd08c408f4415f75764fbd3d3e1f9a877283c7ed3c0fffb577f31ef"
+}

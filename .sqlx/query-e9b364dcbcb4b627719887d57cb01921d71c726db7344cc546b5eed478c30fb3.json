@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "insert into memberships (workspace_id, user_id, role) values ($1, $2, $3)\n         on conflict (workspace_id, user_id) do nothing",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e9b364dcbcb4b627719887d57cb01921d71c726db7344cc546b5eed478c30fb3"
+}

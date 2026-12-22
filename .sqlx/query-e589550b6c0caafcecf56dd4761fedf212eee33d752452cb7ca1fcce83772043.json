@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "insert into domains (id, workspace_id, host, method, token) values ($1, $2, $3, $4, $5)\n         on conflict (workspace_id, host) do nothing",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e589550b6c0caafcecf56dd4761fedf212eee33d752452cb7ca1fcce83772043"
+}

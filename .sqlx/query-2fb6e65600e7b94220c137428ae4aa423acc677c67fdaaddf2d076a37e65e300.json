@@ -1,10 +1,21 @@
 {
   "db_name": "PostgreSQL",
-  "query": "update scans set status = 'running', started_at = now()\n         where id = $1 and status in ('queued', 'running')\n         returning target_url, preset_id, verified",
+  "query": "update scans set status = 'running', started_at = now()\n         where id = $1 and status in ('queued', 'running')\n         returning workspace_id, target_url, target_host, preset_id, verified",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
+        "name": "workspace_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "scans",
+            "name": "workspace_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
         "name": "target_url",
         "type_info": "Text",
         "origin": {
@@ -15,7 +26,18 @@
         }
       },
       {
-        "ordinal": 1,
+        "ordinal": 2,
+        "name": "target_host",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "scans",
+            "name": "target_host"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
         "name": "preset_id",
         "type_info": "Text",
         "origin": {
@@ -26,7 +48,7 @@
         }
       },
       {
-        "ordinal": 2,
+        "ordinal": 4,
         "name": "verified",
         "type_info": "Bool",
         "origin": {
@@ -43,10 +65,12 @@
       ]
     },
     "nullable": [
+      true,
+      false,
       false,
       false,
       false
     ]
   },
-  "hash": "46c2cd3295bb291e88e50c4724028d0017503f6dbbb09d2d806d5ce8baa316f2"
+  "hash": "2fb6e65600e7b94220c137428ae4aa423acc677c67fdaaddf2d076a37e65e300"
 }
