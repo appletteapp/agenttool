@@ -103,3 +103,30 @@ Mapped to the OWASP Top 10 for LLM Applications 2025.
 ### Coverage target
 
 No scanner finds everything, so coverage is measured, not promised. `fixtures/vuln-lab` holds apps with planted flaws (Vite + Supabase, Next.js, an Express API, a Firebase app, a chatbot with an open LLM proxy), each with a clean twin. CI fails if recall on planted flaws drops below 95% or false positives on the clean twins exceed 5%. Publish the benchmark on the landing page.
+
+## Implemented checks
+
+Added by Claude Code as checks ship. One row per registered check: the catalog row it covers, and the vuln-lab fixture that makes it fire and the clean twin that keeps it quiet. Tested end to end in `crates/checks/tests/lab.rs`.
+
+| Check id | Catalog row | Mode | Severity | Fires on | Quiet on |
+| --- | --- | --- | --- | --- | --- |
+| `secrets.exposed_files` | A: Exposed files (`.env*`, `.git`, `.DS_Store`, compose, SQL dumps, zip backups, `.vscode`, logs) | Passive, 512-byte signature | Critical to low | express (vulnerable): `/.env`, `/.git/HEAD`, `/.git/config`, `/.DS_Store` | express-clean |
+| `auth.session_cookie_flags` | C: Session cookies missing Secure, HttpOnly or SameSite | Passive | Medium | express (vulnerable): `connect.sid` without flags | express-clean |
+| `web.https_redirect` | E: HTTPS redirect | Passive | Medium | express (vulnerable): plain HTTP served | express-clean: 308 to https |
+| `web.hsts` | E: HSTS (1 year+) | Passive | Medium | express (vulnerable) | express-clean |
+| `web.mixed_content` | E: mixed content | Passive | Medium | express (vulnerable): `http://` script on https pages | express-clean |
+| `web.tls_certificate` | E: TLS chain, hostname, expiry under 14 days | Passive | Medium (expired: high) | express (vulnerable): self-signed, wrong name, 5 days left | express-clean: lab-CA chain, right name, 90 days |
+| `web.cors` | E: CORS reflecting any Origin with credentials, or `null` | Passive, 2 requests | High | express (vulnerable) | express-clean |
+| `web.headers.csp` | E: CSP missing, `unsafe-inline`, `unsafe-eval`, wildcards | Passive | Medium (missing), low (weak) | express (vulnerable) | express-clean |
+| `web.headers.frame_ancestors` | E: frame-ancestors | Passive | Low | express (vulnerable) | express-clean |
+| `web.headers.x_content_type_options` | E: X-Content-Type-Options | Passive | Low | express (vulnerable) | express-clean |
+| `web.headers.referrer_policy` | E: Referrer-Policy | Passive | Low | express (vulnerable) | express-clean |
+| `web.headers.permissions_policy` | E: Permissions-Policy | Passive | Low | express (vulnerable) | express-clean |
+| `web.verbose_errors` | E: Verbose errors and debug modes | Passive | Medium | express (vulnerable): Node stack trace at `/debug` | express-clean |
+| `infra.email_spoofing` | F: SPF, DMARC (`p=none` warns), MTA-STS | Passive (DNS) | Medium; low for `p=none` and MTA-STS | express.vuln-lab.test DNS: no SPF, DMARC `p=none`, no MTA-STS | express-clean.vuln-lab.test DNS |
+| `infra.caa` | F: CAA | Passive (DNS) | Info | express.vuln-lab.test | express-clean.vuln-lab.test |
+| `infra.dnssec` | F: DNSSEC | Passive (DNS) | Info | express.vuln-lab.test | express-clean.vuln-lab.test |
+| `infra.security_txt` | F: `security.txt` | Passive | Info | express (vulnerable) | express-clean |
+| `infra.privacy_policy` | F: privacy policy present | Passive | Info | express (vulnerable) | express-clean: links `/privacy` |
+
+DNS and email checks run only on a zone apex or a host with MX records. On hosted subdomains such as `*.lovable.app` those records belong to the platform.

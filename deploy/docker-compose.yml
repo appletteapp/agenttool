@@ -27,6 +27,12 @@ services:
     environment:
       API_ADDR: 0.0.0.0:8080
       RUST_LOG: info
+      DATABASE_URL: postgres://sealant:${POSTGRES_PASSWORD}@postgres:5432/sealant
+      APP_ORIGIN: ${APP_ORIGIN:-http://localhost:8080}
+      # Caddy's fixed address on the edge network: only its X-Forwarded-For is trusted.
+      TRUSTED_PROXY: 172.30.0.10
+      TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:?set TURNSTILE_SITE_KEY in .env}
+      TURNSTILE_SECRET: ${TURNSTILE_SECRET:?set TURNSTILE_SECRET in .env}
     depends_on:
       postgres: { condition: service_healthy }
     networks: [edge, db]
@@ -41,9 +47,13 @@ services:
     build: { context: .., dockerfile: deploy/rust.Dockerfile, args: { BIN: worker } }
     environment:
       RUST_LOG: info
+      DATABASE_URL: postgres://sealant:${POSTGRES_PASSWORD}@postgres:5432/sealant
+      SEALANT_PUBLIC_DOMAIN: ${SEALANT_PUBLIC_DOMAIN:-sealant.example}
     depends_on:
       postgres: { condition: service_healthy }
-    networks: [db, scan, ai]
+    # outbound: direct internet until the M2 egress proxy. safe-http still
+    # refuses private ranges in-process; the M2 firewall adds a second layer.
+    networks: [db, scan, ai, outbound]
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
@@ -68,7 +78,8 @@ services:
     build: { context: .., dockerfile: deploy/web.Dockerfile }
     ports: ["127.0.0.1:8080:8080"]
     depends_on: [api]
-    networks: [edge]
+    networks:
+      edge: { ipv4_address: 172.30.0.10 }
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
@@ -90,7 +101,9 @@ services:
     pids_limit: 512
 
 networks:
-  edge: {}
+  edge:
+    ipam: { config: [{ subnet: 172.30.0.0/24 }] }
+  outbound: {}
   db: { internal: true }
   scan: { internal: true }
   ai: { internal: true }

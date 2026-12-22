@@ -33,3 +33,13 @@ The wedge is the fix prompt: other scanners tell a builder what’s wrong, Seala
 - [ ] Transactional email provider: Resend, Postmark or Amazon SES
 - [ ] Should Free keep active checks on one verified domain, or move them to Builder to drive upgrades?
 - [ ] Who runs the external pentest in M9?
+
+## Raised during the build
+
+Added by Claude Code. Ideas and gaps that belong to a later milestone.
+
+- [ ] Legacy TLS 1.0/1.1 detection (catalog E). rustls can't serve or speak TLS 1.0, so it needs OpenSSL in the worker and the fixture. Deferred from M1.
+- [ ] Remaining passive checks in families E and F: GraphQL introspection, public Swagger/OpenAPI docs, exposed admin panels, subdomain takeover, framework CVE fingerprints, outdated JS libraries. They need bundle parsing or stack fingerprints, so they land with M2.
+- [ ] OWASP Top 10 references use the 2021 edition. Switch to 2025 once its category list is confirmed from owasp.org.
+- [ ] utoipa-generated OpenAPI and openapi-typescript types. M1 uses a hand-written `apps/web/src/lib/api.ts`.
+- [ ] Guest "Save this report" opens sign-up once accounts exist (M3). Until then the report shows when it will be deleted.

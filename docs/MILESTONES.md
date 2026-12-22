@@ -46,10 +46,10 @@ Builds: Cargo workspace and React app; Docker Compose (Postgres, API, worker, Ch
 
 Builds: `safe-http` with the full SSRF suite; Postgres job queue; worker; SSE progress; recon checks (headers, TLS, cookies, redirects, exposed-file signatures, DNS and email, `security.txt`); the Quick check preset; landing hero with a working URL field; live scan view; report view; Turnstile and guest quotas.
 
-- [ ] Every URL in the SSRF test list is blocked, in unit and integration tests
-- [ ] A scan of the vuln-lab Express app finds every planted header, TLS and file issue
-- [ ] Quick check finishes in under 60 seconds against the fixture
-- [ ] A guest’s fourth scan in a day is refused with a clear message
+- [x] Every URL in the SSRF test list is blocked, in unit and integration tests
+- [x] A scan of the vuln-lab Express app finds every planted header, TLS and file issue
+- [x] Quick check finishes in under 60 seconds against the fixture
+- [x] A guest’s fourth scan in a day is refused with a clear message
 
 ### M2. Deep client analysis
 

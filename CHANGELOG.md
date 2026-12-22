@@ -1,5 +1,31 @@
 # Changelog
 
+## M1. Paste a URL, get a passive report (unreleased)
+
+### Added
+- `safe-http`: http and https only, on ports 80, 443, 8080 and 8443. It runs our own DNS resolution through hickory, and every answer is checked against private and reserved ranges inside reqwest's resolver hook, so there is no rebinding window. IP literals are checked before connecting. Redirects are followed by hand and re-checked at each hop, 5 at most. Caps are 10 s to connect, 30 s total, and a body cap per request. Proxies are off and retries are off.
+- The full SSRF list from the threat model, in unit tests (`policy.rs`), integration tests (`tests/ssrf.rs`: redirects to every listed address, DNS rebinding, mixed DNS answers) and API tests (`POST /api/scans` refusals).
+- `scripts/check-guards.sh` proves that a release build with `vuln-lab` fails to compile and that clippy rejects a direct `reqwest::Client`.
+- Postgres job queue (`FOR UPDATE SKIP LOCKED`, stale-lock reclaim) and the worker. The worker runs scans concurrently with a per-scan cancel that takes effect within 0.5 s and a 10-minute hard stop.
+- The scheduler gate refuses every non-passive check on an unverified domain, whatever the preset says. Unverified scans always run at Gentle (2 requests a second, 1 at a time) with a request budget.
+- Recon: home page, robots.txt, sitemap.xml, security.txt, and up to 5 same-origin pages.
+- 18 passive checks across families A, C, E and F (see the "Implemented checks" table in docs/CHECKS.md).
+- The Quick check preset as TOML, a rule-based summary, the ship-readiness score and grade.
+- Guest mode: Turnstile, then an HttpOnly, Secure, SameSite=Lax 24-hour cookie (only its hash is stored). 3 scans a day per session and per IP (/64 for IPv6). Shared per-host limits: 20 unverified scans a day and 3 at once. DNS TXT `sealant-optout` is honoured. Guest reports are deleted after 24 hours.
+- API: `/api/config`, `/api/presets`, `/api/guest/session`, `/api/scans`, `/api/scans/{id}`, `/api/scans/{id}/events` (SSE, resumes from Last-Event-ID) and `/api/scans/{id}/cancel`. Writes require the app's own Origin. X-Forwarded-For is trusted only from the configured proxy.
+- Redacting JSON logs: fields named like authorization, cookie, api_key, password, token or secret are replaced.
+- Web: landing hero with a working URL field and Turnstile, a live scan view (stages, findings dropping in, raw log, Cancel) and a report view (grade, score, summary, severity filters, finding details with evidence as text and CWE and OWASP references).
+- vuln-lab: a library and binary with HTTPS from an rcgen test CA, lab DNS records, and an Express fixture with every planted flaw listed in its module docs.
+- `scripts/dev-db.sh` (project-local Postgres 18 on 127.0.0.1:54329) and `scripts/e2e-backend.sh`.
+
+### Changed
+- The worker gets an `outbound` network in Compose until the M2 egress proxy. Caddy has a fixed address, and the API trusts only its X-Forwarded-For. The Caddy CSP allows Turnstile.
+- CI runs Postgres as a service, checks that `.sqlx/` is current, and runs clippy with and without the lab features.
+
+### Not done in M1
+- Legacy TLS 1.0/1.1 detection (needs OpenSSL), plus GraphQL, Swagger, admin panels, subdomain takeover and CVE fingerprints. These are listed in docs/OPEN_QUESTIONS.md.
+- Generated OpenAPI types. The frontend types are hand-written for now.
+
 ## M0. Foundations (unreleased)
 
 ### Added

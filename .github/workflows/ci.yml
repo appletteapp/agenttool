@@ -11,7 +11,19 @@ permissions:
 jobs:
   ci:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:18.7-trixie
+        env:
+          POSTGRES_USER: sealant
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: sealant
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U sealant" --health-interval 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://sealant:ci@127.0.0.1:5432/sealant
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -22,6 +34,6 @@ jobs:
       - run: corepack enable
       - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
-          tool: cargo-deny,cargo-audit
+          tool: cargo-deny,cargo-audit,sqlx-cli
       # rustup reads rust-toolchain.toml on first cargo call.
       - run: scripts/ci.sh

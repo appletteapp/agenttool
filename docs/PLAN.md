@@ -250,3 +250,24 @@ From the M0 security review, still open:
 - **`x-request-id`**: the API currently accepts a client-supplied value. Overwrite it (at Caddy, or always generate one) once M1 logs and correlates request IDs.
 - **Ollama runs as root** in its container (the image's default). It is isolated on its own `ai` network with only the worker. Revisit in M4 when the worker actually calls it.
 - **Scheduler gate (M1/M5):** the runner must refuse every non-passive check when the domain isn't verified. A check's own `mode()` must never be the only gate.
+
+## 7. M1 outcome and M2 carry-over
+
+Done in M1 from the M0 carry-over: `safe-http` with the compile guard and the clippy-ban proof (`scripts/check-guards.sh`), the `db` crate with committed `.sqlx/`, the redacting log format (`crates/telemetry`), HTTPS fixtures from an rcgen test CA, and vuln-lab ports that follow `VULN_LAB_BASE_PORT`.
+
+Changes from the plan:
+
+- **vuln-lab opt-in is exact (host, port) pairs, not "127.0.0.1, any port"** (tightens assumption 4). Lab hosts such as `express.vuln-lab.test` resolve to 127.0.0.1 through a static DNS overlay. A raw `http://127.0.0.1` stays blocked even in lab builds.
+- **Counters come from the `scans` table, not `host_daily_counters` and `ip_daily_counters`.** Counts use advisory locks per IP prefix and host inside the intake transaction. The `scanner_optouts` cache was dropped: intake and the worker each look up the TXT record.
+- **A `telemetry` crate was added** for the redacting JSON log format, because api and worker share it.
+- **The Quick check preset includes the `auth` family** for the passive session-cookie check that M1 lists under "cookies".
+- **Presets carry `max_requests`.** Quick check gets 100, which is 60 seconds at Gentle.
+- **Scan fetches tolerate invalid certificates** (`tolerate_bad_certs`), so a site with a bad certificate still gets a full report. The TLS check judges certificates on its own handshake. Clients that send credentials (Turnstile) verify normally.
+- **utoipa and openapi-typescript moved out of M1** (see docs/OPEN_QUESTIONS.md).
+
+Still open for M2:
+
+- The egress proxy, `deploy/egress-firewall.nft` and the Chromium seccomp profile. Compose gives the worker an `outbound` network until then.
+- The rest of the family E and F passive checks (see docs/OPEN_QUESTIONS.md).
+- Pinning base images by digest, and HSTS at the TLS terminator (from the M0 review).
+- Compose still unverified: Docker isn't installed.
