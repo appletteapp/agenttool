@@ -116,6 +116,7 @@ pub struct Done<'a> {
     pub grade: &'a str,
     pub summary: &'a str,
     pub requests: i32,
+    pub stack: Option<serde_json::Value>,
 }
 
 /// Stores findings and the result in one transaction, unless the scan was cancelled meanwhile.
@@ -128,13 +129,15 @@ pub async fn finish(
 ) -> Result<(), sqlx::Error> {
     let mut tx = pool.begin().await?;
     let updated = sqlx::query!(
-        "update scans set status = 'done', score = $2, grade = $3, summary = $4, requests_made = $5, finished_at = now()
+        "update scans set status = 'done', score = $2, grade = $3, summary = $4, requests_made = $5, stack = $6,
+                finished_at = now()
          where id = $1 and status = 'running'",
         scan_id,
         done.score,
         done.grade,
         done.summary,
-        done.requests
+        done.requests,
+        done.stack
     )
     .execute(&mut *tx)
     .await?

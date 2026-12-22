@@ -10,7 +10,7 @@ use anyhow::Context;
 use async_trait::async_trait;
 use db::{PgPool, worker as q};
 use safe_http::{Client, Dns, HickoryDns, normalise_url};
-use scanner_core::{Event, Http, Intensity, Outcome, Preset, Progress};
+use scanner_core::{Event, Http, Intensity, Outcome, Preset, Progress, Stack};
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
@@ -24,6 +24,8 @@ struct State {
     checks: Vec<Box<dyn scanner_core::Check>>,
     http_port_for: HashMap<u16, u16>,
     worker_id: String,
+    /// Headless Chromium, when configured. Presets that render need it.
+    browser: Option<browser::Browser>,
 }
 
 struct DbProgress {
@@ -51,7 +53,11 @@ fn user_agent() -> String {
     format!("SealantScanner/1.0 (+https://{domain}/scanner)")
 }
 
-async fn scan(state: &State, claimed: &q::Claimed, progress: &DbProgress) -> Result<Outcome, String> {
+async fn scan(
+    state: &State,
+    claimed: &q::Claimed,
+    progress: &DbProgress,
+) -> Result<(Outcome, Stack), String> {
     let preset = Preset::load(&claimed.preset_id).map_err(|e| e.to_string())?;
     let target = normalise_url(&claimed.target_url).map_err(|e| e.to_string())?;
     progress.emit(Event::stage("recon", "started", None)).await;
@@ -66,7 +72,7 @@ async fn scan(state: &State, claimed: &q::Claimed, progress: &DbProgress) -> Res
         Intensity::Gentle
     };
     let http = Http::new(state.client.clone(), intensity, preset.max_requests);
-    let ctx = scanner_core::recon(target, http, claimed.verified, &preset, &state.http_port_for)
+    let mut ctx = scanner_core::recon(target, http, claimed.verified, &preset, &state.http_port_for)
         .await
         .map_err(|e| e.to_string())?;
     // Limits and opt-outs are per host: a redirect must not carry the scan to
@@ -84,7 +90,9 @@ async fn scan(state: &State, claimed: &q::Claimed, progress: &DbProgress) -> Res
             Some(format!("{} pages", ctx.pages.len())),
         ))
         .await;
-    Ok(scanner_core::run(&ctx, &state.checks, &preset, progress).await)
+    scanner_core::client_side(&mut ctx, state.browser.as_ref(), &preset, progress).await;
+    let outcome = scanner_core::run(&ctx, &state.checks, &preset, progress).await;
+    Ok((outcome, ctx.client.stack))
 }
 
 async fn until_cancelled(pool: &PgPool, scan_id: Uuid) {
@@ -115,7 +123,7 @@ async fn handle(state: Arc<State>, claimed: q::Claimed) {
         }
     };
     match result {
-        Ok(o) => {
+        Ok((o, stack)) => {
             let rows: Vec<q::FindingRow<'_>> = o
                 .findings
                 .iter()
@@ -144,6 +152,7 @@ async fn handle(state: Arc<State>, claimed: q::Claimed) {
                 grade: &grade,
                 summary: &o.summary,
                 requests: i32::try_from(o.requests).unwrap_or(i32::MAX),
+                stack: serde_json::to_value(&stack).ok(),
             };
             if let Err(e) = q::finish(&state.pool, claimed.job_id, claimed.scan_id, &rows, done).await {
                 tracing::error!(scan = %claimed.scan_id, error = %e, "could not store results");
@@ -190,9 +199,12 @@ async fn main() -> anyhow::Result<()> {
         .user_agent(user_agent())
         .tolerate_bad_certs();
     let (builder, checks_config, http_port_for) = lab::configure(builder, dns)?;
+    let client = builder.build()?;
+    let browser = start_browser(&client).await?;
     let state = Arc::new(State {
         pool: pool.clone(),
-        client: builder.build()?,
+        browser,
+        client,
         checks: checks::all(&checks_config),
         http_port_for,
         worker_id: format!("{}-{}", std::process::id(), Uuid::now_v7()),
@@ -237,6 +249,43 @@ async fn main() -> anyhow::Result<()> {
     }
     tracing::info!("worker stopping");
     Ok(())
+}
+
+/// Chromium from SEALANT_CHROMIUM (a binary to launch) or CHROMIUM_WS (a
+/// running browser: its ws:// DevTools address, or http://host:9222). Its traffic goes to
+/// EGRESS_PROXY; when that's unset and Chromium runs locally, the worker
+/// serves the proxy itself on loopback with its own safe-http rules.
+async fn start_browser(client: &Client) -> anyhow::Result<Option<browser::Browser>> {
+    let executable = std::env::var("SEALANT_CHROMIUM").ok().filter(|v| !v.is_empty());
+    let connect = std::env::var("CHROMIUM_WS").ok().filter(|v| !v.is_empty());
+    if executable.is_none() && connect.is_none() {
+        tracing::warn!("no browser configured: scans fetch scripts directly and skip rendering");
+        return Ok(None);
+    }
+    let proxy = match std::env::var("EGRESS_PROXY").ok().filter(|v| !v.is_empty()) {
+        Some(p) => p,
+        None if connect.is_some() => anyhow::bail!("CHROMIUM_WS needs EGRESS_PROXY"),
+        None => {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+            let addr = listener.local_addr()?;
+            tokio::spawn(safe_http::proxy::serve(
+                listener,
+                client.clone(),
+                safe_http::proxy::Refusals::default(),
+            ));
+            addr.to_string()
+        }
+    };
+    let b = browser::Browser::start(browser::Config {
+        executable: executable.map(Into::into),
+        connect,
+        proxy,
+        user_agent: user_agent(),
+    })
+    .await
+    .context("start Chromium")?;
+    tracing::info!("browser ready");
+    Ok(Some(b))
 }
 
 /// Ctrl-C or SIGTERM (what `docker compose down` sends).

@@ -1,7 +1,8 @@
 # Dev and production stack. Run from the repo root:
 #   docker compose -f deploy/docker-compose.yml --env-file .env up -d --build
 # Ollama is optional: add --profile ollama.
-# The egress proxy and its firewall rules arrive in M2, with the first Chromium consumer.
+# Chromium reaches the internet only through the egress proxy. On the host,
+# load deploy/egress-firewall.nft as a second layer (see its header).
 
 name: sealant
 
@@ -49,10 +50,13 @@ services:
       RUST_LOG: info
       DATABASE_URL: postgres://sealant:${POSTGRES_PASSWORD}@postgres:5432/sealant
       SEALANT_PUBLIC_DOMAIN: ${SEALANT_PUBLIC_DOMAIN:-sealant.example}
+      CHROMIUM_WS: http://chromium:9222
+      EGRESS_PROXY: egress:3128
     depends_on:
       postgres: { condition: service_healthy }
-    # outbound: direct internet until the M2 egress proxy. safe-http still
-    # refuses private ranges in-process; the M2 firewall adds a second layer.
+      chromium: { condition: service_started }
+    # outbound: safe-http fetches (it refuses private ranges in-process) and,
+    # from M4, AI providers. The nft rules drop private ranges on this bridge too.
     networks: [db, scan, ai, outbound]
     read_only: true
     cap_drop: [ALL]
@@ -61,14 +65,42 @@ services:
     cpus: 2.0
     pids_limit: 512
 
+  egress:
+    # The only way out for Chromium (docs/THREAT_MODEL.md). safe-http's rules
+    # on every connection; no database credentials.
+    build: { context: .., dockerfile: deploy/rust.Dockerfile, args: { BIN: egress, PKG: worker } }
+    environment:
+      RUST_LOG: info
+      EGRESS_LISTEN: 0.0.0.0:3128
+    networks: [scan, outbound]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 256m
+    cpus: 1.0
+    pids_limit: 128
+
   chromium:
-    # Internal network only: no route out until the M2 egress proxy exists.
+    # Internal network only: every request goes to the egress proxy. The
+    # worker also sets the proxy on each scan's browser context.
     image: chromedp/headless-shell:160.0.8195.45
+    command:
+      - --proxy-server=http://egress:3128
+      - --proxy-bypass-list=<-loopback>
+      - --force-webrtc-ip-handling-policy=disable_non_proxied_udp
+      - --disable-quic
+      - --disable-background-networking
+      - --disable-component-update
+      - --no-pings
+    depends_on: [egress]
     networks: [scan]
     user: "65534:65534"
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
+    # Docker's default seccomp profile applies. A Chromium-specific profile is
+    # still open (docs/PLAN.md section 9): it has to be derived and tested
+    # with Docker, which this build machine doesn't have.
     security_opt: [no-new-privileges:true]
     mem_limit: 1g
     cpus: 1.0

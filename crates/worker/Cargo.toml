@@ -16,6 +16,7 @@ workspace = true
 [dependencies]
 anyhow = "1.0.105"
 async-trait = "0.1"
+browser = { version = "0.1.0", path = "../browser" }
 checks = { path = "../checks" }
 db = { path = "../db" }
 safe-http = { path = "../safe-http" }

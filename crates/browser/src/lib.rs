@@ -54,7 +54,8 @@ pub enum Error {
 pub struct Config {
     /// Launch this binary. Ignored when `connect` is set.
     pub executable: Option<PathBuf>,
-    /// Connect to a running Chromium's DevTools endpoint instead (Compose).
+    /// Connect to a running Chromium instead (Compose): a ws:// DevTools
+    /// address, or its http:// address to look one up.
     pub connect: Option<String>,
     /// The egress proxy, as `host:port`. Every request goes there.
     pub proxy: String,
@@ -66,12 +67,58 @@ pub struct Browser {
     handler: JoinHandle<()>,
     proxy: String,
     user_agent: String,
+    /// This launch's own profile directory, removed on drop.
+    profile: Option<PathBuf>,
 }
 
 impl Drop for Browser {
     fn drop(&mut self) {
         self.handler.abort();
+        if let Some(p) = &self.profile {
+            let _ = std::fs::remove_dir_all(p);
+        }
     }
+}
+
+/// Reads a DevTools browser's ws:// address from `GET /json/version` on our
+/// own Chromium service (`http://chromium:9222`). An internal service, like
+/// the database, so a plain TCP request rather than safe-http (which refuses
+/// internal names by design). Host is sent as `localhost`, which Chromium
+/// requires, and the answer's host is swapped back for the configured one.
+async fn discover_ws(http_url: &str) -> Result<String, Error> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let bad = |m: &str| Error::Launch(format!("{m}: {http_url}"));
+    let u = Url::parse(http_url).map_err(|_| bad("invalid Chromium address"))?;
+    let host = u.host_str().ok_or_else(|| bad("invalid Chromium address"))?;
+    let port = u.port().unwrap_or(9222);
+    let mut s = tokio::time::timeout(Duration::from_secs(5), tokio::net::TcpStream::connect((host, port)))
+        .await
+        .map_err(|_| bad("Chromium didn't answer"))?
+        .map_err(|_| bad("can't reach Chromium"))?;
+    s.write_all(b"GET /json/version HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .await
+        .map_err(|_| bad("can't reach Chromium"))?;
+    let mut buf = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(5), s.take(64 * 1024).read_to_end(&mut buf)).await;
+    let text = String::from_utf8_lossy(&buf);
+    let body = text.split_once("\r\n\r\n").map_or("", |(_, b)| b);
+    let v: serde_json::Value = serde_json::from_str(body).map_err(|_| bad("unexpected /json/version answer"))?;
+    let ws = v["webSocketDebuggerUrl"].as_str().ok_or_else(|| bad("no webSocketDebuggerUrl"))?;
+    let mut ws = Url::parse(ws).map_err(|_| bad("bad webSocketDebuggerUrl"))?;
+    ws.set_host(Some(host)).map_err(|_| bad("bad webSocketDebuggerUrl"))?;
+    ws.set_port(Some(port)).map_err(|()| bad("bad webSocketDebuggerUrl"))?;
+    Ok(ws.to_string())
+}
+
+/// A fresh profile directory per launch. chromiumoxide's default is one shared
+/// directory, so two browsers would collide and share state.
+fn profile_dir() -> PathBuf {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    std::env::temp_dir().join(format!("sealant-chromium-{}-{nanos}-{n}", std::process::id()))
 }
 
 /// Flags that keep Chromium's own traffic in check. All page traffic goes
@@ -94,13 +141,32 @@ fn args(proxy: &str) -> Vec<String> {
 
 impl Browser {
     pub async fn start(config: Config) -> Result<Self, Error> {
+        let profile = config.connect.is_none().then(profile_dir);
         let (cdp, mut handler) = match &config.connect {
-            Some(ws) => Cdp::connect(ws.clone()).await?,
+            Some(ws) => {
+                // An http:// address is resolved here, not by chromiumoxide,
+                // which would use its own HTTP client.
+                let ws = if ws.starts_with("http://") {
+                    discover_ws(ws).await?
+                } else {
+                    ws.clone()
+                };
+                let cfg = chromiumoxide::handler::HandlerConfig {
+                    request_intercept: true,
+                    ignore_https_errors: true,
+                    request_timeout: Duration::from_secs(20),
+                    ..Default::default()
+                };
+                Cdp::connect_with_config(ws, cfg).await?
+            }
             None => {
                 let mut b = BrowserConfig::builder()
                     .enable_request_intercept()
                     .args(args(&config.proxy))
                     .request_timeout(Duration::from_secs(20));
+                if let Some(dir) = &profile {
+                    b = b.user_data_dir(dir);
+                }
                 if let Some(exe) = &config.executable {
                     b = b.chrome_executable(exe);
                 }
@@ -119,6 +185,7 @@ impl Browser {
             handler,
             proxy: config.proxy,
             user_agent: config.user_agent,
+            profile,
         })
     }
 
@@ -476,5 +543,28 @@ async fn settle(shared: &Mutex<Shared>) {
         if last.elapsed() >= QUIET || started.elapsed() >= PAGE_MAX {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn discovers_the_devtools_address_and_keeps_the_configured_host() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let n = s.read(&mut buf).await.unwrap();
+            assert!(String::from_utf8_lossy(&buf[..n]).contains("Host: localhost"));
+            let body = r#"{"webSocketDebuggerUrl":"ws://localhost:9222/devtools/browser/abc"}"#;
+            let res = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+            s.write_all(res.as_bytes()).await.unwrap();
+        });
+        let ws = super::discover_ws(&format!("http://127.0.0.1:{port}")).await.unwrap();
+        assert_eq!(ws, format!("ws://127.0.0.1:{port}/devtools/browser/abc"));
     }
 }

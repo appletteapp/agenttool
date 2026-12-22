@@ -19,6 +19,14 @@ step "sqlx offline data";  SQLX_OFFLINE=false cargo sqlx prepare --workspace --c
 export SQLX_OFFLINE=true
 step "cargo clippy";       cargo clippy --all-targets -- -D warnings
 step "cargo clippy (lab)"; cargo clippy --all-targets "${LAB[@]}" -- -D warnings
+# Browser tests (crates/browser, crates/checks) need a real Chromium and fail
+# without one. Use Playwright's build unless SEALANT_CHROMIUM is already set.
+step "chromium for cargo tests"
+(cd apps/web && pnpm install --frozen-lockfile >/dev/null && pnpm exec playwright install ${CI:+--with-deps} chromium)
+if [ -z "${SEALANT_CHROMIUM:-}" ]; then
+  SEALANT_CHROMIUM="$(cd apps/web && node -e "console.log(require('@playwright/test').chromium.executablePath())")"
+fi
+export SEALANT_CHROMIUM
 step "cargo test";         cargo test
 step "build guards";       scripts/check-guards.sh
 step "cargo deny";         cargo deny check
@@ -29,7 +37,6 @@ step "pnpm install";  pnpm install --frozen-lockfile
 step "typecheck";     pnpm typecheck
 step "lint";          pnpm lint
 step "unit tests";    pnpm test
-step "playwright browser"; pnpm exec playwright install ${CI:+--with-deps} chromium
 step "e2e";           pnpm e2e
 step "pnpm audit";    pnpm audit --audit-level high
 

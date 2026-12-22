@@ -125,6 +125,7 @@ pub struct Scan {
     pub grade: Option<String>,
     pub summary: Option<String>,
     pub requests_made: i32,
+    pub stack: Option<serde_json::Value>,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339::option")]
@@ -138,7 +139,7 @@ pub struct Scan {
 pub async fn get_for_guest(pool: &PgPool, id: Uuid, guest_id: Uuid) -> Result<Option<Scan>, sqlx::Error> {
     sqlx::query_as!(
         Scan,
-        "select id, target_url, preset_id, verified, status, error, score, grade, summary, requests_made,
+        "select id, target_url, preset_id, verified, status, error, score, grade, summary, requests_made, stack,
                 created_at, started_at, finished_at, expires_at
          from scans where id = $1 and guest_session_id = $2 and expires_at > now()",
         id,
