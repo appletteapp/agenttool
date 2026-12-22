@@ -1,0 +1,12 @@
+id = "quick-check"
+name = "Quick check"
+# docs/PRESETS.md: families A, E and F, passive. "auth" is added for the
+# passive session-cookie check that M1 ships (docs/MILESTONES.md M1 "cookies").
+families = ["secrets", "web", "infra", "auth"]
+max_mode = "passive"
+pages = 6          # home page plus 5
+depth = 1
+intensity = "gentle"
+max_requests = 100  # 60 s at Gentle
+ai_tasks = []      # rule-based summary only
+min_plan = "guest"

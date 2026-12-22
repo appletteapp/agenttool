@@ -61,10 +61,19 @@ mod tests {
     fn f(severity: Severity, confidence: Confidence, status: Status) -> Finding {
         Finding {
             check_id: "t".into(),
+            family: crate::Family::Web,
             title: "t".into(),
             severity,
             confidence,
+            cwe: None,
+            owasp: None,
+            location: "/".into(),
+            evidence: String::new(),
+            secret_fingerprint: None,
+            impact: String::new(),
+            fix: String::new(),
             status,
+            dedupe_key: "k".into(),
         }
     }
     fn open(severity: Severity) -> Finding {

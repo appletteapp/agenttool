@@ -12,8 +12,14 @@ workspace = true
 anyhow = "1.0.105"
 axum = "0.8.9"
 base64 = "0.23.1"
+hyper-util = { version = "0.1.22", features = ["server-auto", "tokio", "service"] }
+rcgen = "0.14.12"
+rustls = "0.23"
+safe-http = { version = "0.1.0", path = "../../crates/safe-http", features = ["vuln-lab"] }
 serde_json = "1.0.157"
+time = "0.3.55"
 tokio = { version = "1.55.0", features = ["macros", "rt-multi-thread", "net", "signal"] }
+tokio-rustls = "0.26.6"
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 

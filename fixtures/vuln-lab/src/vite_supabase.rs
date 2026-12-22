@@ -17,11 +17,13 @@ use crate::{Twin, fake};
 const BUNDLE: &str = "/assets/index-4f2a.js";
 const MAP: &str = "/assets/index-4f2a.js.map";
 
-pub fn router(twin: Twin) -> Router {
+/// `origin` is where this fixture is served; the bundle's Supabase URL points there.
+pub fn router(twin: Twin, origin: &str) -> Router {
+    let origin = origin.to_owned();
     let base = Router::new()
         .route("/", get(index))
         .route("/rest/v1/", get(postgrest_root))
-        .route(BUNDLE, get(move || bundle(twin)));
+        .route(BUNDLE, get(move || bundle(twin, origin.clone())));
     match twin {
         Twin::Vulnerable => base.route(MAP, get(source_map)),
         Twin::Clean => base,
@@ -36,11 +38,11 @@ async fn index() -> Html<String> {
     ))
 }
 
-fn bundle_source(twin: Twin) -> String {
+fn bundle_source(twin: Twin, origin: &str) -> String {
     let anon = fake::supabase_jwt("anon");
     match twin {
         Twin::Vulnerable => format!(
-            "const e={{VITE_SUPABASE_URL:\"http://127.0.0.1:4103\",VITE_SUPABASE_SERVICE_ROLE_KEY:\"{service}\",\
+            "const e={{VITE_SUPABASE_URL:\"{origin}\",VITE_SUPABASE_SERVICE_ROLE_KEY:\"{service}\",\
              VITE_SUPABASE_ANON_KEY:\"{anon}\",VITE_OPENAI_API_KEY:\"{openai}\"}};\
              const sb=createClient(e.VITE_SUPABASE_URL,e.VITE_SUPABASE_SERVICE_ROLE_KEY);\
              const ai=new OpenAI({{apiKey:e.VITE_OPENAI_API_KEY,dangerouslyAllowBrowser:true}});\
@@ -50,15 +52,18 @@ fn bundle_source(twin: Twin) -> String {
             openai = fake::openai_key(),
         ),
         Twin::Clean => format!(
-            "const e={{VITE_SUPABASE_URL:\"http://127.0.0.1:4104\",VITE_SUPABASE_ANON_KEY:\"{anon}\"}};\
+            "const e={{VITE_SUPABASE_URL:\"{origin}\",VITE_SUPABASE_ANON_KEY:\"{anon}\"}};\
              const sb=createClient(e.VITE_SUPABASE_URL,e.VITE_SUPABASE_ANON_KEY);\
              async function ask(q){{return fetch(\"/api/chat\",{{method:\"POST\",body:JSON.stringify({{q}})}})}}\n"
         ),
     }
 }
 
-async fn bundle(twin: Twin) -> impl IntoResponse {
-    ([(header::CONTENT_TYPE, "text/javascript")], bundle_source(twin))
+async fn bundle(twin: Twin, origin: String) -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/javascript")],
+        bundle_source(twin, &origin),
+    )
 }
 
 async fn source_map() -> Json<serde_json::Value> {
@@ -97,7 +102,7 @@ mod tests {
     use super::*;
 
     async fn fetch(twin: Twin, path: &str) -> (StatusCode, String) {
-        let res = router(twin)
+        let res = router(twin, "http://vite.vuln-lab.test:1")
             .oneshot(Request::get(path).body(Body::empty()).unwrap())
             .await
             .unwrap();

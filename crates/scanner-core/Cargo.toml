@@ -10,5 +10,11 @@ workspace = true
 
 [dependencies]
 async-trait = "0.1.92"
+hex = "0.4.3"
+regex = "1.13.2"
+safe-http = { version = "0.1.0", path = "../safe-http" }
 serde = { version = "1.0.230", features = ["derive"] }
+sha2 = "0.11.3"
 thiserror = "2.0.21"
+tokio = { version = "1.55.0", features = ["time", "sync", "net"] }
+toml = "1.2.3"
