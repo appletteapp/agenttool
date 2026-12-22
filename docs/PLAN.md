@@ -219,3 +219,34 @@ New in this plan:
 20. Share-link and guest tokens are stored only as SHA-256 hashes.
 21. Frontend version pins are the current stable releases on the day they're installed, recorded in the lockfile. External API and model IDs are not touched in M0.
 22. Node 25 is used locally. CI pins Node 24 LTS.
+
+## 6. M0 outcome and M1 carry-over
+
+M0 built tasks 1 to 12 with these changes. Each is listed in the M0 report.
+
+Moved to M1, because in M0 they would be empty shells:
+
+- **`safe-http` crate**, including the `vuln-lab` feature's `compile_error!` for release builds and a CI step proving `cargo build --release --features vuln-lab` fails.
+- **Proof the clippy ban fires.** `clippy.toml` uses `allow-invalid = true`, so the `reqwest::Client` ban is silent while reqwest isn't a dependency. Once safe-http adds reqwest, add a probe (for example a `compile_fail`-style check in CI) showing a direct `reqwest::Client` outside safe-http fails clippy.
+- **`db` crate** with sqlx migrations and committed `.sqlx/`.
+- **Redacting tracing layer** (`authorization`, `cookie`, `api_key`, `password`, `token`). Needed as soon as M1 handles Turnstile secrets and cookies.
+- **HTTPS on the vuln-lab Express fixture** (rcgen test CA, expiring and mismatched certificates on the vulnerable twin). The clean twin's HSTS header is ignored over plain HTTP, so M1's HTTPS and HSTS checks need it.
+- **vuln-lab Supabase URLs** are hardcoded to ports 4103 and 4104, so they ignore `VULN_LAB_BASE_PORT`. Pass the base port into the routers.
+- **`withTheme` and `withMediaQuery` adapters.** Nothing needs them yet. `withMediaQuery` arrives with the dashboard shell (M3), and theme is a MobX store passed as a prop.
+
+Moved to M2, with Chromium's first real use:
+
+- **Egress proxy** service, `deploy/egress-firewall.nft`, and a Chromium seccomp profile. Until then Chromium sits on an internal-only network with no route out.
+
+Not yet verified:
+
+- **Compose stack.** Docker isn't installed, so `deploy/docker-compose.yml`, both Dockerfiles and the Caddy CSP have never run. CLAUDE.md's `docker compose up -d` from the repo root won't find the file. The working command is `docker compose -f deploy/docker-compose.yml --env-file .env up -d --build`.
+- **GitHub Actions workflow.** It has never run (no remote). `scripts/ci.sh` on a fresh local clone stands in for it.
+
+From the M0 security review, still open:
+
+- **Pin base images by digest** (`@sha256:`) in both Dockerfiles and Compose. This needs Docker or Renovate to resolve and maintain the digests.
+- **HSTS** belongs to whoever terminates TLS. Caddy runs with `auto_https off`, so decide this with the hosting choice (open question), then add it there.
+- **`x-request-id`**: the API currently accepts a client-supplied value. Overwrite it (at Caddy, or always generate one) once M1 logs and correlates request IDs.
+- **Ollama runs as root** in its container (the image's default). It is isolated on its own `ai` network with only the worker. Revisit in M4 when the worker actually calls it.
+- **Scheduler gate (M1/M5):** the runner must refuse every non-passive check when the domain isn't verified. A check's own `mode()` must never be the only gate.

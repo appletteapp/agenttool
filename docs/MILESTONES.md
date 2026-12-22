@@ -38,9 +38,9 @@ A gate opens only when its criteria pass; Claude Code stops for review at the en
 Builds: Cargo workspace and React app; Docker Compose (Postgres, API, worker, Chromium, web, Caddy, optional Ollama); CI with fmt, clippy, tests, tsc, ESLint, Vitest, Playwright, cargo-deny and cargo-audit; CLAUDE.md and the docs split; design tokens and base class components (Button, Input, Tag, Panel, Dialog, Rail) on a `/design-system` route; the security-reviewer subagent; vuln-lab with its first two apps.
 
 - [ ] `docker compose up` serves the web app and `/healthz` responds
-- [ ] CI passes on a clean clone
-- [ ] `/design-system` shows every token and component in light and dark
-- [ ] ESLint fails on a hook used outside `src/lib/adapters/`
+- [x] CI passes on a clean clone
+- [x] `/design-system` shows every token and component in light and dark
+- [x] ESLint fails on a hook used outside `src/lib/adapters/`
 
 ### M1. Paste a URL, get a passive report (first demo)
 
