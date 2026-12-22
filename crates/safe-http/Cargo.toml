@@ -1,0 +1,31 @@
+[package]
+name = "safe-http"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Lets tests opt in to reaching exact vuln-lab (ip, port) pairs on loopback.
+# Never changes default behaviour. Release builds refuse to compile with it.
+vuln-lab = []
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait = "0.1.92"
+bytes = "1.12.2"
+futures-util = "0.3.34"
+hickory-resolver = "0.26.4"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "stream", "charset", "http2"] }
+thiserror = "2.0.21"
+tokio = { version = "1.55.0", features = ["net", "time", "rt", "macros"] }
+tracing = "0.1.45"
+url = "2.5.9"
+
+[dev-dependencies]
+async-trait = "0.1.92"
+# Self dev-dependency turns on the lab opt-in for this crate's tests only.
+safe-http = { path = ".", features = ["vuln-lab"] }
+tokio = { version = "1.55.0", features = ["macros", "rt-multi-thread", "net", "io-util"] }
