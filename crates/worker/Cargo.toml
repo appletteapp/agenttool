@@ -19,10 +19,11 @@ async-trait = "0.1"
 browser = { version = "0.1.0", path = "../browser" }
 checks = { path = "../checks" }
 db = { path = "../db" }
+html5ever = "0.40.1"
+markup5ever_rcdom = "0.40.1"
 regex = "1.13.2"
 safe-http = { path = "../safe-http" }
 scanner-core = { path = "../scanner-core" }
-scraper = "0.29.0"
 serde_json = "1.0.157"
 telemetry = { path = "../telemetry" }
 tokio = { version = "1.55.0", features = ["macros", "rt-multi-thread", "signal", "time", "sync"] }

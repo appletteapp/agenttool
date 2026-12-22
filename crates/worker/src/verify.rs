@@ -99,19 +99,47 @@ async fn fetch_and_match(
 }
 
 /// The content of the one `<meta name="sealant-verify">` that is a direct
-/// child of `<head>`, parsed as a browser would (html5ever via scraper 0.29,
-/// https://docs.rs/scraper/0.29.0). Tags inside comments, scripts, templates,
-/// JSON or the page body don't count, so user content on a page can't verify
-/// it; two candidates count as none (security review M3, finding 4).
+/// child of `<head>`, parsed as a browser would (html5ever 0.40 with its
+/// reference DOM, https://docs.rs/html5ever/0.40.1). Tags inside comments,
+/// scripts, templates, JSON or the page body don't count, so user content on
+/// a page can't verify it; two candidates count as none (security review M3,
+/// finding 4).
 fn meta_token(html: &str) -> Option<String> {
-    let selector = scraper::Selector::parse(r#"head > meta[name="sealant-verify"]"#).ok()?;
-    let doc = scraper::Html::parse_document(html);
-    let mut found = doc.select(&selector);
-    let first = found.next()?;
-    if found.next().is_some() {
-        return None;
+    use html5ever::{parse_document, tendril::TendrilSink};
+    use markup5ever_rcdom::{Handle, NodeData, RcDom};
+
+    fn element<'a>(h: &'a Handle, tag: &str) -> Option<&'a std::cell::RefCell<Vec<html5ever::Attribute>>> {
+        match &h.data {
+            NodeData::Element { name, attrs, .. } if &*name.local == tag => Some(attrs),
+            _ => None,
+        }
     }
-    first.value().attr("content").map(|c| c.trim().to_owned())
+    fn child(parent: &Handle, tag: &str) -> Option<Handle> {
+        parent
+            .children
+            .borrow()
+            .iter()
+            .find(|c| element(c, tag).is_some())
+            .cloned()
+    }
+
+    let dom = parse_document(RcDom::default(), Default::default()).one(html);
+    let head = child(&child(&dom.document, "html")?, "head")?;
+    let mut found = Vec::new();
+    for c in head.children.borrow().iter() {
+        let Some(attrs) = element(c, "meta") else { continue };
+        let attrs = attrs.borrow();
+        let attr = |n: &str| {
+            attrs
+                .iter()
+                .find(|a| &*a.name.local == n)
+                .map(|a| a.value.to_string())
+        };
+        if attr("name").is_some_and(|n| n.eq_ignore_ascii_case("sealant-verify")) {
+            found.push(attr("content").unwrap_or_default().trim().to_owned());
+        }
+    }
+    (found.len() == 1).then(|| found.remove(0))
 }
 
 /// Where to look for a host: https on the default port only, so the
