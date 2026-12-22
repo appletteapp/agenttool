@@ -83,6 +83,16 @@ class LandingPage extends Component<RouterProps, State> {
   override render() {
     const { url, preset, presets, siteKey, token, busy, error } = this.state;
     return (
+      <>
+      <header className="mx-auto flex max-w-6xl items-center gap-4 px-4 pt-4">
+        <span className="font-expanded text-xl font-bold">Sealant</span>
+        <Link className="ml-auto underline" to="/signin">
+          Sign in
+        </Link>
+        <Link className="inline-flex min-h-10 items-center rounded-input bg-accent px-4 font-medium text-on-accent" to="/signup">
+          Create free account
+        </Link>
+      </header>
       <main className="mx-auto grid max-w-6xl gap-10 px-4 py-12 lg:grid-cols-[1.1fr_1fr] lg:py-20">
         <section>
           <h1 className="font-expanded text-4xl leading-tight font-bold sm:text-5xl">See what your AI-built app is leaking</h1>
@@ -168,6 +178,7 @@ class LandingPage extends Component<RouterProps, State> {
           </p>
         </aside>
       </main>
+      </>
     );
   }
 }

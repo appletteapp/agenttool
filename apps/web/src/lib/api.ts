@@ -5,6 +5,8 @@ export type Severity = "critical" | "high" | "medium" | "low" | "info";
 
 export interface Scan {
   id: string;
+  workspace_id: string | null;
+  downgraded_reason: string | null;
   target_url: string;
   preset_id: string;
   verified: boolean;
@@ -74,11 +76,20 @@ export class ApiError extends Error {
   }
 }
 
+/** The session's CSRF token, sent on every write (set by SessionStore). */
+let csrfToken: string | null = null;
+export function setCsrfToken(token: string | null): void {
+  csrfToken = token;
+}
+
 async function request<T>(path: string, init: RequestInit = {}, signal?: AbortSignal): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (init.body) headers["content-type"] = "application/json";
+  if (csrfToken && init.method && init.method !== "GET") headers["x-csrf-token"] = csrfToken;
   const res = await fetch(path, {
     ...init,
     credentials: "same-origin",
-    headers: init.body ? { "content-type": "application/json" } : {},
+    headers,
     signal: signal ?? null,
   });
   if (res.status === 204) return undefined as T;
@@ -93,17 +104,122 @@ async function request<T>(path: string, init: RequestInit = {}, signal?: AbortSi
   return body as T;
 }
 
+const post = <T>(path: string, body: unknown = {}) => request<T>(path, { method: "POST", body: JSON.stringify(body) });
+const patch = <T>(path: string, body: unknown) => request<T>(path, { method: "PATCH", body: JSON.stringify(body) });
+const del = (path: string) => request<undefined>(path, { method: "DELETE" });
+const ws = (id: string) => `/api/workspaces/${encodeURIComponent(id)}`;
+
+export type Role = "owner" | "admin" | "member" | "viewer";
+
+export interface Workspace {
+  workspace_id: string;
+  name: string;
+  kind: "personal" | "team";
+  role: Role;
+  require_owner_2fa: boolean;
+}
+
+export interface Me {
+  mfa_required: boolean;
+  csrf_token: string;
+  user?: { id: string; email: string; has_password: boolean; two_factor: boolean };
+  workspaces?: Workspace[];
+}
+
+export interface ScanRow {
+  id: string;
+  target_url: string;
+  preset_id: string;
+  verified: boolean;
+  status: Scan["status"];
+  grade: string | null;
+  score: number | null;
+  created_at: string;
+}
+
+export interface Domain {
+  id: string;
+  workspace_id: string;
+  host: string;
+  method: "dns" | "file" | "meta";
+  token: string;
+  verified_at: string | null;
+  last_checked_at: string | null;
+  last_error: string | null;
+}
+
+export interface Member {
+  user_id: string;
+  email: string;
+  role: Role;
+  two_factor: boolean;
+  joined_at: string;
+}
+
+export interface Invitation {
+  id: string;
+  email: string;
+  role: Role;
+  expires_at: string;
+}
+
+export interface AuditRow {
+  id: number;
+  action: string;
+  target: string;
+  actor: string | null;
+  ip_prefix: string;
+  at: string;
+}
+
+export interface SessionInfo {
+  id: string;
+  ip_prefix: string;
+  user_agent: string;
+  created_at: string;
+  last_seen_at: string;
+}
+
 export const api = {
-  config: (signal?: AbortSignal) => request<{ turnstile_site_key: string }>("/api/config", {}, signal),
+  config: (signal?: AbortSignal) =>
+    request<{ turnstile_site_key: string; oauth: ("github" | "google")[] }>("/api/config", {}, signal),
   presets: (signal?: AbortSignal) => request<Preset[]>("/api/presets", {}, signal),
   startGuestSession: (turnstileToken: string) =>
-    request<{ expires_at: string }>("/api/guest/session", {
-      method: "POST",
-      body: JSON.stringify({ turnstile_token: turnstileToken }),
-    }),
-  createScan: (url: string, preset: string) =>
-    request<{ id: string }>("/api/scans", { method: "POST", body: JSON.stringify({ url, preset }) }),
+    post<{ expires_at: string }>("/api/guest/session", { turnstile_token: turnstileToken }),
+  createScan: (url: string, preset: string, workspaceId?: string) =>
+    post<{ id: string; verified?: boolean }>("/api/scans", { url, preset, workspace_id: workspaceId }),
   report: (id: string, signal?: AbortSignal) => request<Report>(`/api/scans/${encodeURIComponent(id)}`, {}, signal),
-  cancel: (id: string) => request<undefined>(`/api/scans/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
+  cancel: (id: string) => post<undefined>(`/api/scans/${encodeURIComponent(id)}/cancel`),
   eventsUrl: (id: string) => `/api/scans/${encodeURIComponent(id)}/events`,
+
+  me: (signal?: AbortSignal) => request<Me>("/api/me", {}, signal),
+  signup: (email: string, password: string) => post<{ message: string }>("/api/auth/signup", { email, password }),
+  login: (email: string, password: string) => post<{ mfa_required: boolean }>("/api/auth/login", { email, password }),
+  magicLink: (email: string) => post<{ message: string }>("/api/auth/magic-link", { email }),
+  consume: (purpose: string, token: string) => post<{ mfa_required: boolean }>("/api/auth/consume", { purpose, token }),
+  logout: () => post<undefined>("/api/auth/logout"),
+  verify2fa: (body: { code?: string; recovery_code?: string }) => post<{ mfa_required: boolean }>("/api/auth/totp/verify", body),
+  setup2fa: () => post<{ setup_key: string; otpauth_uri: string }>("/api/auth/totp/setup"),
+  enable2fa: (code: string) => post<{ recovery_codes: string[] }>("/api/auth/totp/enable", { code }),
+  disable2fa: (code: string) => post<undefined>("/api/auth/totp/disable", { code }),
+  changePassword: (current: string | null, next: string) => post<undefined>("/api/auth/password", { current, new: next }),
+  sessions: (signal?: AbortSignal) => request<{ current: string; sessions: SessionInfo[] }>("/api/sessions", {}, signal),
+  revokeSession: (id: string) => del(`/api/sessions/${encodeURIComponent(id)}`),
+  myAudit: (signal?: AbortSignal) => request<AuditRow[]>("/api/me/audit", {}, signal),
+  acceptInvite: (token: string) => post<{ workspace_id: string }>("/api/invites/accept", { token }),
+
+  createWorkspace: (name: string) => post<{ id: string }>("/api/workspaces", { name }),
+  patchWorkspace: (id: string, body: { name?: string; require_owner_2fa?: boolean }) => patch<undefined>(ws(id), body),
+  scans: (id: string, signal?: AbortSignal) => request<ScanRow[]>(`${ws(id)}/scans`, {}, signal),
+  members: (id: string, signal?: AbortSignal) =>
+    request<{ members: Member[]; invites: Invitation[] }>(`${ws(id)}/members`, {}, signal),
+  setRole: (id: string, user: string, role: Role) => patch<undefined>(`${ws(id)}/members/${encodeURIComponent(user)}`, { role }),
+  removeMember: (id: string, user: string) => del(`${ws(id)}/members/${encodeURIComponent(user)}`),
+  invite: (id: string, email: string, role: Role) => post<undefined>(`${ws(id)}/invites`, { email, role }),
+  revokeInvite: (id: string, invite: string) => del(`${ws(id)}/invites/${encodeURIComponent(invite)}`),
+  audit: (id: string, signal?: AbortSignal) => request<AuditRow[]>(`${ws(id)}/audit`, {}, signal),
+  domains: (id: string, signal?: AbortSignal) => request<Domain[]>(`${ws(id)}/domains`, {}, signal),
+  addDomain: (id: string, host: string, method: Domain["method"]) => post<Domain>(`${ws(id)}/domains`, { host, method }),
+  deleteDomain: (id: string, domain: string) => del(`${ws(id)}/domains/${encodeURIComponent(domain)}`),
+  checkDomain: (id: string, domain: string) => post<undefined>(`${ws(id)}/domains/${encodeURIComponent(domain)}/check`),
 };

@@ -138,6 +138,15 @@ const ReportView = observer(
       const selected = findings.find((f) => f.id === this.state.selected) ?? visible[0]?.[1][0] ?? null;
       return (
         <div className="flex flex-col gap-6">
+          {scan.workspace_id ? null : (
+            <p className="flex flex-wrap items-center gap-3 rounded-panel border border-rule bg-surface p-3" data-testid="save-bar">
+              Guest reports are deleted after 24 hours.
+              <Link className="font-medium text-accent underline" to="/signup">
+                Save this report
+              </Link>
+              <span className="text-sm text-muted">Create a free account in this browser and your guest scans move into it.</span>
+            </p>
+          )}
           <section className="flex flex-wrap items-center gap-6" aria-label="Result">
             <p className="font-expanded text-7xl leading-none font-bold" data-testid="grade">
               {scan.grade}
@@ -152,8 +161,14 @@ const ReportView = observer(
                   Built with {scan.stack.items.map((i) => i.name).join(", ")} · checked with the {scan.stack.pack} pack
                 </p>
               ) : null}
+              {scan.downgraded_reason ? (
+                <p className="mt-2 max-w-[70ch] rounded-input border border-tag-amber p-2 text-sm" role="status">
+                  {scan.downgraded_reason}
+                </p>
+              ) : null}
               <p className="mt-1 text-sm text-muted">
-                {scan.requests_made} requests · guest report, deleted {new Date(scan.expires_at).toLocaleString()}
+                {scan.requests_made} requests · {scan.workspace_id ? "kept until" : "guest report, deleted"}{" "}
+                {new Date(scan.expires_at).toLocaleString()}
               </p>
             </div>
           </section>

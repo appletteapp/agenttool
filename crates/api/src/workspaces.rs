@@ -425,14 +425,14 @@ pub struct NewDomain {
     method: String,
 }
 
-/// A bare host name: the address normaliser, then only the host part.
-fn domain_host(s: &AppStateRef, raw: &str) -> Result<String, ApiError> {
-    let url = s
-        .scanner_policy
-        .check(raw)
-        .map_err(|b| ApiError::BadRequest(b.to_string()))?;
+/// A bare host name. Adding a domain fetches nothing (the worker's checks go
+/// through safe-http), so only the name is validated here.
+fn domain_host(raw: &str) -> Result<String, ApiError> {
+    let bad = || ApiError::BadRequest("Enter a domain name such as app.example.com.".into());
+    let url = safe_http::normalise_url(raw).map_err(|_| bad())?;
     match url.host() {
-        Some(url::Host::Domain(d)) => Ok(d.to_ascii_lowercase()),
+        Some(url::Host::Domain(d)) if d.contains('.') && d.len() <= 253 => Ok(d.to_ascii_lowercase()),
+        Some(url::Host::Domain(_)) => Err(bad()),
         _ => Err(ApiError::BadRequest(
             "Enter a domain name, not an IP address.".into(),
         )),
@@ -458,7 +458,7 @@ pub async fn add_domain(
     Json(b): Json<NewDomain>,
 ) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
     let w = access(&s, &signed, ws, Role::Admin).await?;
-    let host = domain_host(&s, &b.host)?;
+    let host = domain_host(&b.host)?;
     if !matches!(b.method.as_str(), "dns" | "file" | "meta") {
         return Err(ApiError::BadRequest("Pick DNS, file or meta tag.".into()));
     }
@@ -514,4 +514,21 @@ pub async fn check_domain(
         ));
     }
     Ok(StatusCode::ACCEPTED)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::domain_host;
+
+    #[test]
+    fn domain_names_are_validated_without_a_port_policy() {
+        assert_eq!(domain_host("App.Example.com").unwrap(), "app.example.com");
+        assert_eq!(
+            domain_host("https://verify.vuln-lab.test:4114/x").unwrap(),
+            "verify.vuln-lab.test"
+        );
+        for bad in ["localhost", "10.0.0.1", "http://[::1]/", "", "not a host"] {
+            assert!(domain_host(bad).is_err(), "{bad}");
+        }
+    }
 }
