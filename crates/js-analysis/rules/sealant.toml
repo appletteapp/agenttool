@@ -1,0 +1,17 @@
+# Secret rules added by Sealant, for providers the brief lists that gitleaks
+# has no rule for. Same fields as secrets.toml.
+
+[[rules]]
+id = "resend-api-key"
+provider = "Resend"
+description = "Resend API key. The re_ prefix is from docs/CHECKS.md; the length bound is ours."
+regex = '''\b(re_[A-Za-z0-9_]{20,64})(?:[\x60'"\s;]|\\[nr]|$)'''
+keywords = ["re_"]
+entropy = 3.5
+
+[[rules]]
+id = "gcp-service-account"
+provider = "Google Cloud service account"
+description = "Google service-account JSON: private_key_id near type service_account."
+regex = '''"type"\s*:\s*"service_account"[\s\S]{0,300}?"private_key_id"\s*:\s*"([a-f0-9]{40})"'''
+keywords = ["service_account"]

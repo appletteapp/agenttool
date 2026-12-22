@@ -1,0 +1,25 @@
+# Library version banners found in delivered JavaScript or HTML. Heuristics:
+# each pattern is checked against a fixture in src/lib.rs tests. Versions feed
+# the OSV.dev lookup (ecosystem "npm"). Kept as data so they update without code.
+
+[[versions]]
+package = "next"
+# Next.js's client sets window.next = { version, ... }.
+regex = '''window\.next\s*=\s*\{\s*version\s*:\s*["'](\d+\.\d+\.\d+[\w.-]*)["']'''
+
+[[versions]]
+package = "react-dom"
+# React DOM registers with DevTools: {bundleType:0,version:"x",rendererPackageName:"react-dom"}.
+regex = '''version\s*:\s*["'](\d+\.\d+\.\d+[\w.-]*)["']\s*,\s*rendererPackageName\s*:\s*["']react-dom["']'''
+
+[[versions]]
+package = "jquery"
+regex = '''/\*!\s*jQuery v(\d+\.\d+\.\d+)'''
+
+[[versions]]
+package = "bootstrap"
+regex = '''Bootstrap v(\d+\.\d+\.\d+)'''
+
+[[versions]]
+package = "@angular/core"
+regex = '''ng-version=["'](\d+\.\d+\.\d+[\w.-]*)["']'''
