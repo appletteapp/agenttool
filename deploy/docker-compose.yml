@@ -23,26 +23,46 @@ services:
     cpus: 1.0
     pids_limit: 256
 
+  # One-shot: the only service holding the owner's credential. Runs
+  # migrations and sets the service roles' passwords, then exits.
+  migrate:
+    build: { context: .., dockerfile: deploy/rust.Dockerfile, args: { BIN: api } }
+    command: ["migrate"]
+    environment:
+      RUST_LOG: info
+      DATABASE_URL: postgres://sealant:${POSTGRES_PASSWORD}@postgres:5432/sealant
+      SEALANT_APP_DB_PASSWORD: ${SEALANT_APP_DB_PASSWORD:?set SEALANT_APP_DB_PASSWORD in .env}
+      SEALANT_SYSTEM_DB_PASSWORD: ${SEALANT_SYSTEM_DB_PASSWORD:?set SEALANT_SYSTEM_DB_PASSWORD in .env}
+    depends_on:
+      postgres: { condition: service_healthy }
+    networks: [db]
+    restart: "no"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+
   api:
     build: { context: .., dockerfile: deploy/rust.Dockerfile, args: { BIN: api } }
     environment:
       API_ADDR: 0.0.0.0:8080
       RUST_LOG: info
-      DATABASE_URL: postgres://sealant:${POSTGRES_PASSWORD}@postgres:5432/sealant
+      # Each pool logs in as its own non-superuser role (docs/PLAN.md section 11).
+      DATABASE_APP_URL: postgres://sealant_app:${SEALANT_APP_DB_PASSWORD}@postgres:5432/sealant
+      DATABASE_SYSTEM_URL: postgres://sealant_system:${SEALANT_SYSTEM_DB_PASSWORD}@postgres:5432/sealant
       APP_ORIGIN: ${APP_ORIGIN:-http://localhost:8080}
       # Caddy's fixed address on the edge network: only its X-Forwarded-For is trusted.
       TRUSTED_PROXY: 172.30.0.10
       TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:?set TURNSTILE_SITE_KEY in .env}
       TURNSTILE_SECRET: ${TURNSTILE_SECRET:?set TURNSTILE_SECRET in .env}
       SEALANT_MASTER_KEY: ${SEALANT_MASTER_KEY:?set SEALANT_MASTER_KEY in .env}
-      RESEND_API_KEY: ${RESEND_API_KEY:-}
-      MAIL_FROM: ${MAIL_FROM:-}
+      RESEND_API_KEY: ${RESEND_API_KEY:?set RESEND_API_KEY in .env}
+      MAIL_FROM: ${MAIL_FROM:?set MAIL_FROM in .env}
       GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
       GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
     depends_on:
-      postgres: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
     # edge has a route out: Turnstile, Resend, Have I Been Pwned and OAuth
     # providers, all through safe-http.
     networks: [edge, db]
@@ -57,12 +77,12 @@ services:
     build: { context: .., dockerfile: deploy/rust.Dockerfile, args: { BIN: worker } }
     environment:
       RUST_LOG: info
-      DATABASE_URL: postgres://sealant:${POSTGRES_PASSWORD}@postgres:5432/sealant
+      DATABASE_SYSTEM_URL: postgres://sealant_system:${SEALANT_SYSTEM_DB_PASSWORD}@postgres:5432/sealant
       SEALANT_PUBLIC_DOMAIN: ${SEALANT_PUBLIC_DOMAIN:-sealant.example}
       CHROMIUM_WS: http://chromium:9222
       EGRESS_PROXY: egress:3128
     depends_on:
-      postgres: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
       chromium: { condition: service_started }
     # outbound: safe-http fetches (it refuses private ranges in-process) and,
     # from M4, AI providers. The nft rules drop private ranges on this bridge too.

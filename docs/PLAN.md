@@ -432,7 +432,8 @@ Built as planned in section 10 and its revisions, with these changes:
 
 - **Sign-up creates the account on the emailed link,** with the password hash carried in the one-time token. Accounts never exist with an unverified email, so there is no unverified account for anyone to take over. The "whoever proves the address wins" rule reduces to: OAuth links to an existing account only when the provider says the email is verified.
 - **Own sessions table instead of tower-sessions,** for revocable, listable sessions and the 2FA-pending state (decided in section 10).
-- **Row-level security via `SET ROLE` on two pools** of one login role, instead of separate login roles. A dedicated `sealant_app` login role is a deployment option. Migrations must run as a role that can create a BYPASSRLS role (a superuser), or the roles must be created beforehand.
+- **Two non-superuser login roles** (`sealant_app` for tenant data under RLS, `sealant_system` with BYPASSRLS). The API and the worker log in as them and check that at startup. A one-shot `api migrate` step holds the owner's credential, runs migrations, and sets the roles' passwords. The first design used `SET ROLE` from one superuser login, which the security review showed any statement could undo.
+- **Email links are bound to the browser that requested them.** A link opened elsewhere needs a "Sign in as x@…?" confirmation, never claims guest scans, and never uses a sign-up password typed in another browser (security review).
 - **Finding status changes** (fixed, accepted risk, false positive) and `finding_tracks` move to M7, with monitoring and scan comparison, where they're first needed.
 - **No QR code for TOTP setup yet:** the setup key and an `otpauth://` link. A QR renderer is a small addition later.
 - **Adding a domain checks only that the name is valid.** Only the worker's checks fetch anything, through safe-http.
@@ -441,4 +442,9 @@ Still open for M4 and later:
 
 - Real Resend sending needs `RESEND_API_KEY` and a verified sending domain (turn click tracking off). GitHub and Google need OAuth apps registered with the callback URLs in `.env.example`. None of these can be tested here without the user's accounts.
 - HMAC secret fingerprints and envelope encryption with per-workspace keys (M4, building on `crates/crypto`).
-- Compose is still unverified (no Docker here).
+- Compose is still unverified (no Docker here), including the new `migrate` service.
+- From the M3 review, not yet done:
+  - Re-authentication before setting a password or changing 2FA, and emails when those change or an OAuth identity is linked.
+  - Re-checking membership on each SSE poll (a removed member can keep a live view open for up to 11 minutes).
+  - Deleting the previous session row at sign-in.
+  - A dedicated `_sealant-verify` DNS label and refusing public-suffix hosts.

@@ -280,6 +280,16 @@ pub async fn invite(
     Ok(())
 }
 
+/// Tenant transaction scoped to `workspace_id`.
+pub async fn invites_today(c: &mut PgConnection, workspace_id: Uuid) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar!(
+        r#"select count(*) as "n!" from invitations where workspace_id = $1 and created_at > now() - interval '1 day'"#,
+        workspace_id
+    )
+    .fetch_one(c)
+    .await
+}
+
 #[derive(Debug, Serialize)]
 pub struct Invitation {
     pub id: Uuid,

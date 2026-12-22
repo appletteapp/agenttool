@@ -196,7 +196,19 @@ export const api = {
   signup: (email: string, password: string) => post<{ message: string }>("/api/auth/signup", { email, password }),
   login: (email: string, password: string) => post<{ mfa_required: boolean }>("/api/auth/login", { email, password }),
   magicLink: (email: string) => post<{ message: string }>("/api/auth/magic-link", { email }),
-  consume: (purpose: string, token: string) => post<{ mfa_required: boolean }>("/api/auth/consume", { purpose, token }),
+  /** A link opened in another browser answers 409 with the address, and needs `confirm`. */
+  consume: async (purpose: string, token: string, confirm = false): Promise<{ mfa_required: boolean } | { confirm_email: string }> => {
+    const res = await fetch("/api/auth/consume", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ purpose, token, confirm }),
+    });
+    const body = (await res.json().catch(() => null)) as { mfa_required?: boolean; confirm_email?: string; error?: string } | null;
+    if (res.status === 409 && body?.confirm_email) return { confirm_email: body.confirm_email };
+    if (!res.ok) throw new ApiError(res.status, body?.error ?? "Something went wrong. Try again.");
+    return { mfa_required: Boolean(body?.mfa_required) };
+  },
   logout: () => post<undefined>("/api/auth/logout"),
   verify2fa: (body: { code?: string; recovery_code?: string }) => post<{ mfa_required: boolean }>("/api/auth/totp/verify", body),
   setup2fa: () => post<{ setup_key: string; otpauth_uri: string }>("/api/auth/totp/setup"),

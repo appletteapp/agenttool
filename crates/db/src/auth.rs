@@ -12,7 +12,7 @@ pub const SESSION_IDLE_DAYS: i64 = 14;
 /// TOTP and recovery-code attempts allowed per pending session.
 pub const MFA_ATTEMPTS: i32 = 5;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct User {
     pub id: Uuid,
     pub email: String,
@@ -21,6 +21,16 @@ pub struct User {
     pub totp_secret_enc: Option<Vec<u8>>,
     pub totp_enabled_at: Option<OffsetDateTime>,
     pub totp_last_step: Option<i64>,
+}
+
+impl std::fmt::Debug for User {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("User")
+            .field("id", &self.id)
+            .field("password_hash", &self.password_hash.as_ref().map(|_| "[redacted]"))
+            .field("totp", &self.totp_enabled_at.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl User {
@@ -155,7 +165,7 @@ pub async fn use_totp_step(c: &mut PgConnection, user_id: Uuid, step: i64) -> Re
 
 // Sessions ---------------------------------------------------------------------
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Session {
     pub id: Uuid,
     pub user_id: Uuid,
@@ -163,6 +173,19 @@ pub struct Session {
     pub mfa_pending: bool,
     pub mfa_attempts: i32,
 }
+
+impl std::fmt::Debug for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Session")
+            .field("id", &self.id)
+            .field("user_id", &self.user_id)
+            .field("mfa_pending", &self.mfa_pending)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A session waiting for its second factor lives this long.
+pub const PENDING_MINUTES: i32 = 10;
 
 pub struct NewSession<'a> {
     pub user_id: Uuid,
@@ -178,7 +201,8 @@ pub async fn create_session(c: &mut PgConnection, s: NewSession<'_>) -> Result<U
     let ua: String = s.user_agent.chars().take(256).collect();
     sqlx::query!(
         "insert into sessions (id, user_id, token_hash, csrf_token, mfa_pending, ip_prefix, user_agent, expires_at)
-         values ($1, $2, $3, $4, $5, $6, $7, now() + make_interval(days => $8))",
+         values ($1, $2, $3, $4, $5, $6, $7,
+                 case when $5 then now() + make_interval(mins => $9) else now() + make_interval(days => $8) end)",
         id,
         s.user_id,
         s.token_hash,
@@ -186,7 +210,8 @@ pub async fn create_session(c: &mut PgConnection, s: NewSession<'_>) -> Result<U
         s.mfa_pending,
         s.ip_prefix,
         ua,
-        SESSION_DAYS as i32
+        SESSION_DAYS as i32,
+        PENDING_MINUTES
     )
     .execute(c)
     .await?;
@@ -280,23 +305,27 @@ pub async fn list_sessions(c: &mut PgConnection, user_id: Uuid) -> Result<Vec<Se
 
 // One-time email tokens --------------------------------------------------------
 
-pub async fn create_email_token(
-    c: &mut PgConnection,
-    purpose: &str,
-    token_hash: &[u8],
-    email: &str,
-    password_hash: Option<&str>,
-    ttl_minutes: i32,
-) -> Result<(), sqlx::Error> {
+pub struct NewEmailToken<'a> {
+    pub purpose: &'a str,
+    pub token_hash: &'a [u8],
+    pub email: &'a str,
+    pub password_hash: Option<&'a str>,
+    /// SHA-256 of the cookie in the browser that asked for the link.
+    pub browser_hash: &'a [u8],
+    pub ttl_minutes: i32,
+}
+
+pub async fn create_email_token(c: &mut PgConnection, t: NewEmailToken<'_>) -> Result<(), sqlx::Error> {
     sqlx::query!(
-        "insert into email_tokens (id, purpose, token_hash, email, password_hash, expires_at)
-         values ($1, $2, $3, $4, $5, now() + make_interval(mins => $6))",
+        "insert into email_tokens (id, purpose, token_hash, email, password_hash, browser_hash, expires_at)
+         values ($1, $2, $3, $4, $5, $6, now() + make_interval(mins => $7))",
         Uuid::now_v7(),
-        purpose,
-        token_hash,
-        email,
-        password_hash,
-        ttl_minutes
+        t.purpose,
+        t.token_hash,
+        t.email,
+        t.password_hash,
+        t.browser_hash,
+        t.ttl_minutes
     )
     .execute(c)
     .await?;
@@ -306,24 +335,49 @@ pub async fn create_email_token(
 pub struct EmailToken {
     pub email: String,
     pub password_hash: Option<String>,
+    pub browser_hash: Vec<u8>,
 }
 
-/// Uses a token once. None if unknown, expired, already used or for another purpose.
-pub async fn consume_email_token(
-    c: &mut PgConnection,
-    purpose: &str,
-    token_hash: &[u8],
-) -> Result<Option<EmailToken>, sqlx::Error> {
+/// Reads a live token without using it (to ask for confirmation first).
+pub async fn peek_email_token(c: &mut PgConnection, purpose: &str, token_hash: &[u8]) -> Result<Option<EmailToken>, sqlx::Error> {
     sqlx::query_as!(
         EmailToken,
-        "update email_tokens set used_at = now()
-         where token_hash = $1 and purpose = $2 and used_at is null and expires_at > now()
-         returning email, password_hash",
+        "select email, password_hash, browser_hash from email_tokens
+         where token_hash = $1 and purpose = $2 and used_at is null and expires_at > now()",
         token_hash,
         purpose
     )
     .fetch_optional(c)
     .await
+}
+
+/// Uses a token once. None if unknown, expired, already used or for another
+/// purpose. Using a sign-up link cancels every other sign-up link for that
+/// address, so a second, rival sign-up can't be completed later.
+pub async fn consume_email_token(
+    c: &mut PgConnection,
+    purpose: &str,
+    token_hash: &[u8],
+) -> Result<Option<EmailToken>, sqlx::Error> {
+    let t = sqlx::query_as!(
+        EmailToken,
+        "update email_tokens set used_at = now()
+         where token_hash = $1 and purpose = $2 and used_at is null and expires_at > now()
+         returning email, password_hash, browser_hash",
+        token_hash,
+        purpose
+    )
+    .fetch_optional(&mut *c)
+    .await?;
+    if let Some(t) = &t {
+        sqlx::query!(
+            "update email_tokens set used_at = now() where email = $1 and purpose = 'signup' and used_at is null",
+            t.email
+        )
+        .execute(c)
+        .await?;
+    }
+    Ok(t)
 }
 
 // OAuth ------------------------------------------------------------------------

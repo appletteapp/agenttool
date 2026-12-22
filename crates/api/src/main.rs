@@ -186,9 +186,29 @@ async fn same_origin_writes(State(s): State<AppStateRef>, req: Request, next: Ne
 async fn main() -> anyhow::Result<()> {
     telemetry::init();
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-    let db_url = env("DATABASE_URL").context("DATABASE_URL is required")?;
-    db::migrate(&db_url).await.context("run migrations")?;
-    let pools = db::Pools::connect(&db_url).await.context("connect to database")?;
+    // `api migrate`: the one step that holds the owner's credential. It runs
+    // migrations and sets the service roles' passwords, then exits.
+    if std::env::args().nth(1).as_deref() == Some("migrate") {
+        let owner = env("DATABASE_URL").context("DATABASE_URL (the owner) is required to migrate")?;
+        let app_pw = env("SEALANT_APP_DB_PASSWORD");
+        let system_pw = env("SEALANT_SYSTEM_DB_PASSWORD");
+        let mut passwords = Vec::new();
+        if let Some(p) = app_pw.as_deref() {
+            passwords.push(("sealant_app", p));
+        }
+        if let Some(p) = system_pw.as_deref() {
+            passwords.push(("sealant_system", p));
+        }
+        db::migrate(&owner, &passwords).await.context("run migrations")?;
+        tracing::info!("migrations applied");
+        return Ok(());
+    }
+    let pools = db::Pools::connect(
+        &env("DATABASE_APP_URL").context("DATABASE_APP_URL is required (log in as sealant_app)")?,
+        &env("DATABASE_SYSTEM_URL").context("DATABASE_SYSTEM_URL is required (log in as sealant_system)")?,
+    )
+    .await
+    .context("connect to database")?;
 
     let dns: Arc<dyn Dns> = Arc::new(HickoryDns::from_system()?);
     let app_origin = env("APP_ORIGIN").context("APP_ORIGIN is required, e.g. http://127.0.0.1:5173")?;
@@ -203,12 +223,17 @@ async fn main() -> anyhow::Result<()> {
             api_key,
             from: env("MAIL_FROM").context("MAIL_FROM is required with RESEND_API_KEY")?,
         }),
+        // The outbox keeps live sign-in links, so it's for debug builds only
+        // (security review M3, finding 7).
+        #[cfg(debug_assertions)]
         None => {
             tracing::warn!("RESEND_API_KEY not set: email goes to the outbox table, not to people");
             Arc::new(mail::Outbox {
                 pool: pools.system.clone(),
             })
         }
+        #[cfg(not(debug_assertions))]
+        None => anyhow::bail!("RESEND_API_KEY is required in release builds"),
     };
     let oauth = oauth::Providers {
         github: env("GITHUB_CLIENT_ID")

@@ -2,22 +2,46 @@
 -- row-level security (docs/PLAN.md section 10 and its revisions).
 
 -- Roles are cluster-wide, so create them only once (each sqlx::test database
--- runs this migration again). The login role may SET ROLE to either:
---   sealant_app     tenant data only, row-level security applies
+-- runs this migration again). The services log in as these roles directly;
+-- neither is a superuser, and the migrator's own credential is never given
+-- to a running service (security review M3, finding 3):
+--   sealant_app     the API's tenant data, under row-level security
 --   sealant_system  auth tables, shared counters and the worker; BYPASSRLS
 -- Creating a BYPASSRLS role needs a superuser: run migrations as one, or
 -- create the roles beforehand.
+-- Idempotent, and quiet when parallel test databases race on the same roles.
 do $$
 begin
-    if not exists (select from pg_roles where rolname = 'sealant_app') then
-        create role sealant_app nologin;
+    begin
+        create role sealant_app;
+    exception when duplicate_object or unique_violation then null;
+    end;
+    begin
+        create role sealant_system;
+    exception when duplicate_object or unique_violation then null;
+    end;
+    if exists (select from pg_roles where rolname = 'sealant_app'
+               and (not rolcanlogin or rolsuper or rolbypassrls or rolcreatedb or rolcreaterole or rolinherit)) then
+        alter role sealant_app login nosuperuser nobypassrls nocreatedb nocreaterole noinherit;
     end if;
-    if not exists (select from pg_roles where rolname = 'sealant_system') then
-        create role sealant_system nologin bypassrls;
+    if exists (select from pg_roles where rolname = 'sealant_system'
+               and (not rolcanlogin or rolsuper or not rolbypassrls or rolcreatedb or rolcreaterole or rolinherit)) then
+        alter role sealant_system login nosuperuser bypassrls nocreatedb nocreaterole noinherit;
     end if;
 end
 $$;
-grant sealant_app, sealant_system to current_user;
+
+-- Sets a service role's password from the migrate step (DDL can't take bind
+-- parameters). Only the migrator may call it.
+create function sealant_set_password(role_name text, pw text) returns void language plpgsql as $$
+begin
+    if role_name not in ('sealant_app', 'sealant_system') then
+        raise exception 'not a Sealant service role: %', role_name;
+    end if;
+    execute format('alter role %I password %L', role_name, pw);
+end
+$$;
+revoke all on function sealant_set_password(text, text) from public;
 
 -- Request settings, NULL when unset or reset to '' on a reused connection.
 create function app_workspace_ids() returns uuid[] language sql stable as
@@ -82,9 +106,14 @@ create table email_tokens (
     token_hash     bytea not null unique,
     email          text not null check (email = lower(email)),
     password_hash  text,
+    -- SHA-256 of a cookie set in the browser that asked for the link. A link
+    -- opened elsewhere needs an explicit confirmation, never uses the
+    -- password above and never claims guest scans (security review M3, 1 and 2).
+    browser_hash   bytea not null,
     expires_at     timestamptz not null,
     used_at        timestamptz
 );
+create index email_tokens_email on email_tokens (email) where used_at is null;
 create index email_tokens_expires on email_tokens (expires_at);
 
 -- Mail kept here instead of sent when no RESEND_API_KEY is set (dev and tests).
@@ -172,6 +201,8 @@ alter table jobs
         (kind = 'scan' and scan_id is not null and domain_id is null)
         or (kind = 'verify' and domain_id is not null and scan_id is null)
     );
+-- One waiting or running check per domain, enforced by the database.
+create unique index jobs_one_check_per_domain on jobs (domain_id) where status in ('queued', 'running');
 
 -- Grants ----------------------------------------------------------------------
 
@@ -182,9 +213,10 @@ alter default privileges in schema public grant select, insert, update, delete o
 alter default privileges in schema public grant usage, select on sequences to sealant_system;
 
 -- The app role sees tenant tables only, through the policies below.
+-- (Audit rows are written and read on the system pool only.)
 grant select, insert, update, delete on workspaces, memberships, invitations, domains, scans, findings,
-    scan_events, audit_log to sealant_app;
-grant usage, select on sequence scan_events_id_seq, audit_log_id_seq to sealant_app;
+    scan_events to sealant_app;
+grant usage, select on sequence scan_events_id_seq to sealant_app;
 grant execute on function app_workspace_ids(), app_guest_session_id() to sealant_app, sealant_system;
 
 -- Row-level security ----------------------------------------------------------

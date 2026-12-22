@@ -1,11 +1,13 @@
 //! SQLx models and migrations. Every query is a checked `sqlx::query!` macro;
 //! `.sqlx/` holds the offline data for builds without a database.
 //!
-//! Two pools (docs/PLAN.md section 10):
-//! - `app`: `SET ROLE sealant_app`. Tenant data only, under row-level security.
-//!   Use it through [`tenant`], which scopes one transaction to one workspace
-//!   (and/or one guest session).
-//! - `system`: `SET ROLE sealant_system` (BYPASSRLS). Auth tables, guest
+//! Two pools, each logging in as its own role (docs/PLAN.md sections 10
+//! and 11). Neither is a superuser, and the running services never hold the
+//! migrator's credential:
+//! - `app` logs in as `sealant_app`: tenant data only, under row-level
+//!   security. Use it through [`tenant`], which scopes one transaction to one
+//!   workspace (and/or one guest session).
+//! - `system` logs in as `sealant_system` (BYPASSRLS): auth tables, guest
 //!   sessions, shared per-host limits, and the worker. Queries here must
 //!   filter by owner in SQL themselves.
 
@@ -33,56 +35,101 @@ pub struct Pools {
     pub system: PgPool,
 }
 
-#[derive(Clone, Copy)]
-enum Role {
-    App,
-    System,
+#[derive(Debug, thiserror::Error)]
+pub enum ConnectError {
+    #[error(transparent)]
+    Db(#[from] sqlx::Error),
+    #[error("{0}")]
+    WrongRole(String),
 }
 
-async fn pool(opts: PgConnectOptions, role: Role, max: u32) -> Result<PgPool, sqlx::Error> {
+async fn pool(opts: PgConnectOptions) -> Result<PgPool, sqlx::Error> {
     PgPoolOptions::new()
-        .max_connections(max)
+        .max_connections(10)
         .acquire_timeout(std::time::Duration::from_secs(5))
-        .after_connect(move |conn, _| {
-            Box::pin(async move {
-                match role {
-                    Role::App => sqlx::query!("set role sealant_app").execute(&mut *conn).await?,
-                    Role::System => {
-                        sqlx::query!("set role sealant_system")
-                            .execute(&mut *conn)
-                            .await?
-                    }
-                };
-                Ok(())
-            })
-        })
         .connect_with(opts)
         .await
 }
 
+/// Refuses to run on a role with more power than intended.
+async fn assert_role(pool: &PgPool, want: &str, bypass_rls: bool) -> Result<(), ConnectError> {
+    let r = sqlx::query!(
+        r#"select current_user as "user!", rolsuper as "rolsuper!", rolbypassrls as "rolbypassrls!" from pg_roles where rolname = current_user"#
+    )
+    .fetch_one(pool)
+    .await?;
+    if r.user != want || r.rolsuper || r.rolbypassrls != bypass_rls {
+        return Err(ConnectError::WrongRole(format!(
+            "expected to connect as {want} (no superuser, bypassrls={bypass_rls}), got {} (superuser={}, bypassrls={})",
+            r.user, r.rolsuper, r.rolbypassrls
+        )));
+    }
+    Ok(())
+}
+
 impl Pools {
-    pub async fn connect(url: &str) -> Result<Self, sqlx::Error> {
-        Self::from_options(url.parse()?).await
+    /// `DATABASE_APP_URL` and `DATABASE_SYSTEM_URL`.
+    pub async fn connect(app_url: &str, system_url: &str) -> Result<Self, ConnectError> {
+        Self::from_options(app_url.parse()?, system_url.parse()?).await
     }
 
-    pub async fn from_options(opts: PgConnectOptions) -> Result<Self, sqlx::Error> {
-        Ok(Self {
-            app: pool(opts.clone(), Role::App, 10).await?,
-            system: pool(opts, Role::System, 10).await?,
-        })
+    pub async fn from_options(app: PgConnectOptions, system: PgConnectOptions) -> Result<Self, ConnectError> {
+        let pools = Self {
+            app: pool(app).await?,
+            system: pool(system).await?,
+        };
+        assert_role(&pools.app, "sealant_app", false).await?;
+        assert_role(&pools.system, "sealant_system", true).await?;
+        Ok(pools)
     }
 
     /// The worker needs only the system role.
-    pub async fn system_only(url: &str) -> Result<PgPool, sqlx::Error> {
-        pool(url.parse()?, Role::System, 10).await
+    pub async fn system_only(url: &str) -> Result<PgPool, ConnectError> {
+        let p = pool(url.parse()?).await?;
+        assert_role(&p, "sealant_system", true).await?;
+        Ok(p)
+    }
+
+    /// Tests: both roles on the database behind `owner` (a sqlx::test pool),
+    /// with a test password set through the migrator's function.
+    pub async fn for_tests(owner: &PgPool) -> Result<Self, ConnectError> {
+        // Roles are cluster-wide; parallel tests may race on ALTER ROLE.
+        for role in ["sealant_app", "sealant_system"] {
+            let mut tries = 0;
+            loop {
+                match sqlx::query!("select sealant_set_password($1, 'sealant-test-only')", role)
+                    .fetch_one(owner)
+                    .await
+                {
+                    Ok(_) => break,
+                    Err(_) if tries < 20 => {
+                        tries += 1;
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    }
+                    Err(e) => return Err(e.into()),
+                }
+            }
+        }
+        let base = (*owner.connect_options()).clone();
+        Self::from_options(
+            base.clone().username("sealant_app").password("sealant-test-only"),
+            base.username("sealant_system").password("sealant-test-only"),
+        )
+        .await
     }
 }
 
-/// Runs migrations on a plain connection as the login role, so tables are
-/// owned by it and the migration can create and grant the two roles.
-pub async fn migrate(url: &str) -> Result<(), sqlx::migrate::MigrateError> {
-    let pool = PgPoolOptions::new().max_connections(1).connect(url).await?;
-    MIGRATOR.run(&pool).await
+/// Runs migrations as the owner (the `migrate` step, never the running
+/// services), then sets the service roles' passwords when given.
+pub async fn migrate(owner_url: &str, passwords: &[(&str, &str)]) -> Result<(), sqlx::migrate::MigrateError> {
+    let pool = PgPoolOptions::new().max_connections(1).connect(owner_url).await?;
+    MIGRATOR.run(&pool).await?;
+    for (role, pw) in passwords {
+        sqlx::query!("select sealant_set_password($1, $2)", role, pw)
+            .fetch_one(&pool)
+            .await?;
+    }
+    Ok(())
 }
 
 /// Who a tenant transaction acts for.

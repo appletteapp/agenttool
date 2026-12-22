@@ -5,7 +5,8 @@ Spec: docs/SPEC.md. Current milestone: docs/MILESTONES.md.
 
 ## Commands
 - docker compose up -d            # Postgres, Chromium, egress proxy, optional Ollama
-- cargo run -p api | cargo run -p worker
+- cargo run -p api -- migrate          # owner credential; sets the service roles' passwords
+- cargo run -p api | cargo run -p worker   # log in as sealant_app / sealant_system (see .env.example)
 - cd apps/web && pnpm dev
 - cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 - cd apps/web && pnpm typecheck && pnpm lint && pnpm test && pnpm e2e

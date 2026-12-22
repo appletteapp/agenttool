@@ -6,9 +6,6 @@
 //! being verified: a redirect to another host (one the claimant controls)
 //! never verifies the original.
 
-use std::sync::LazyLock;
-
-use regex::Regex;
 use safe_http::{Client, RecordKind, Request, Url};
 
 const BODY_CAP: usize = 64 * 1024;
@@ -101,35 +98,28 @@ async fn fetch_and_match(
     Err(last)
 }
 
-static META: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r#"(?is)<meta\b[^>]*>"#).ok());
-static NAME: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r#"(?i)\bname\s*=\s*["']sealant-verify["']"#).ok());
-static CONTENT: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r#"(?i)\bcontent\s*=\s*["']([^"']{1,200})["']"#).ok());
-
-/// The content of `<meta name="sealant-verify">`, attributes in any order.
+/// The content of the one `<meta name="sealant-verify">` that is a direct
+/// child of `<head>`, parsed as a browser would (html5ever via scraper 0.29,
+/// https://docs.rs/scraper/0.29.0). Tags inside comments, scripts, templates,
+/// JSON or the page body don't count, so user content on a page can't verify
+/// it; two candidates count as none (security review M3, finding 4).
 fn meta_token(html: &str) -> Option<String> {
-    META.as_ref()?.find_iter(html).find_map(|m| {
-        let tag = m.as_str();
-        if NAME.as_ref()?.is_match(tag) {
-            CONTENT
-                .as_ref()?
-                .captures(tag)?
-                .get(1)
-                .map(|c| c.as_str().trim().to_owned())
-        } else {
-            None
-        }
-    })
+    let selector = scraper::Selector::parse(r#"head > meta[name="sealant-verify"]"#).ok()?;
+    let doc = scraper::Html::parse_document(html);
+    let mut found = doc.select(&selector);
+    let first = found.next()?;
+    if found.next().is_some() {
+        return None;
+    }
+    first.value().attr("content").map(|c| c.trim().to_owned())
 }
 
-/// Where to look for a host: https on the default port in production. vuln-lab
-/// fixtures listen on fixed ports, so lab mode passes their URLs instead.
+/// Where to look for a host: https on the default port only, so the
+/// certificate check can't be sidestepped over plain http (security review
+/// M3, finding 5). vuln-lab fixtures listen on fixed ports, so lab mode passes
+/// their URLs instead.
 pub fn default_bases(host: &str) -> Vec<Url> {
-    [format!("https://{host}/"), format!("http://{host}/")]
-        .iter()
-        .filter_map(|u| Url::parse(u).ok())
-        .collect()
+    Url::parse(&format!("https://{host}/")).into_iter().collect()
 }
 
 #[cfg(test)]
@@ -147,5 +137,29 @@ mod tests {
             Some("abc123")
         );
         assert_eq!(meta_token(r#"<meta name="description" content="abc123">"#), None);
+    }
+
+    #[test]
+    fn user_content_and_hidden_tags_never_verify() {
+        let tag = r#"<meta name='sealant-verify' content='attacker'>"#;
+        for html in [
+            format!("<html><head><title>x</title></head><body><div class=comment>{tag}</div></body></html>"),
+            format!("<html><head><!-- {tag} --></head><body></body></html>"),
+            format!("<html><head><script>var s = \"{tag}\";</script></head><body></body></html>"),
+            format!("<html><head><template>{tag}</template></head><body></body></html>"),
+            format!("<html><head><script id=__NEXT_DATA__ type=application/json>{{\"x\":\"{tag}\"}}</script></head></html>"),
+        ] {
+            assert_eq!(meta_token(&html), None, "{html}");
+        }
+        // Two tags in the head: ambiguous, so neither counts.
+        let two = r#"<head><meta name="sealant-verify" content="a"><meta name="sealant-verify" content="b"></head>"#;
+        assert_eq!(meta_token(two), None);
+    }
+
+    #[test]
+    fn production_verification_is_https_only() {
+        let b = default_bases("app.example.com");
+        assert_eq!(b.len(), 1);
+        assert_eq!(b[0].scheme(), "https");
     }
 }

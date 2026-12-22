@@ -211,32 +211,66 @@ export class SignUp extends Component<object, SignUpState> {
   }
 }
 
-/** `/auth/link#purpose=...&token=...`: the token stays out of server logs. */
-class AuthLinkPage extends Component<RouterProps & SessionProps, { error: string | null }> {
-  override state = { error: null as string | null };
+interface LinkState {
+  error: string | null;
+  confirmEmail: string | null;
+}
+
+/** `/auth/link#purpose=...&token=...`: the token stays out of server logs. A
+ * link opened in a browser other than the one that asked for it must be
+ * confirmed, so nobody can sign you into their account unnoticed. */
+class AuthLinkPage extends Component<RouterProps & SessionProps, LinkState> {
+  override state: LinkState = { error: null, confirmEmail: null };
   private started = false;
+  private purpose = "";
+  private token = "";
 
   override componentDidMount() {
     if (this.started) return;
     this.started = true;
     const params = new URLSearchParams(this.props.location.hash.replace(/^#/, ""));
-    const purpose = params.get("purpose") ?? "";
-    const token = params.get("token") ?? "";
+    this.purpose = params.get("purpose") ?? "";
+    this.token = params.get("token") ?? "";
     window.history.replaceState(null, "", "/auth/link");
-    api
-      .consume(purpose, token)
-      .then((r) => afterSignIn(this.props, r.mfa_required))
-      .catch((e: unknown) => {
-        this.setState({ error: message(e, "This link didn't work. Ask for a new one.") });
-      });
+    void this.consume(false);
+  }
+
+  private async consume(confirm: boolean) {
+    try {
+      const r = await api.consume(this.purpose, this.token, confirm);
+      if ("confirm_email" in r) {
+        this.setState({ confirmEmail: r.confirm_email });
+        return;
+      }
+      await afterSignIn(this.props, r.mfa_required);
+    } catch (e) {
+      this.setState({ error: message(e, "This link didn't work. Ask for a new one."), confirmEmail: null });
+    }
   }
 
   override render() {
-    return (
-      <Frame title={this.state.error ? "That link didn't work" : "Signing you in"}>
-        {this.state.error ? (
+    const { error, confirmEmail } = this.state;
+    if (confirmEmail) {
+      return (
+        <Frame title="Sign in to this account?">
           <p>
-            {this.state.error} <Link className="underline" to="/signin">Back to sign in</Link>
+            This link signs you in as <span className="font-mono text-sm">{confirmEmail}</span>. It was requested from
+            another browser. Continue only if this is your address.
+          </p>
+          <div className="mt-4 flex flex-wrap gap-3">
+            <Button onClick={() => void this.consume(true)}>Sign in as {confirmEmail}</Button>
+            <Link className="inline-flex min-h-10 items-center px-4 underline" to="/">
+              Cancel
+            </Link>
+          </div>
+        </Frame>
+      );
+    }
+    return (
+      <Frame title={error ? "That link didn't work" : "Signing you in"}>
+        {error ? (
+          <p>
+            {error} <Link className="underline" to="/signin">Back to sign in</Link>
           </p>
         ) : (
           <p className="text-muted">One moment.</p>

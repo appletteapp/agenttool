@@ -43,14 +43,51 @@ pub fn normalise_email(raw: &str) -> Result<String, ApiError> {
     }
 }
 
-fn limited(s: &AppStateRef, origin: &Origin, email: Option<&str>) -> Result<(), ApiError> {
-    let ip_ok = s.limits.per_ip.allow(&origin.ip_prefix);
-    let email_ok = email.is_none_or(|e| s.limits.per_email.allow(e));
-    if ip_ok && email_ok {
+fn slow_down() -> ApiError {
+    ApiError::TooMany(limits::SLOW_DOWN.into())
+}
+
+fn limited(s: &AppStateRef, origin: &Origin) -> Result<(), ApiError> {
+    if s.limits.per_ip.allow(&origin.ip_prefix) {
         Ok(())
     } else {
-        Err(ApiError::TooMany(limits::SLOW_DOWN.into()))
+        Err(slow_down())
     }
+}
+
+/// Before sending mail to `email`: per network and address, and per address
+/// overall. Keyed on the network too, so nobody can block another person's
+/// sign-in mail from elsewhere (security review M3, finding 9).
+fn send_allowed(s: &AppStateRef, origin: &Origin, email: &str) -> Result<(), ApiError> {
+    let local = s.limits.sends.allow(&format!("{email}|{}", origin.ip_prefix));
+    let global = s.limits.sends_per_address.allow(email);
+    if local && global { Ok(()) } else { Err(slow_down()) }
+}
+
+/// The cookie that binds an emailed link to the browser that asked for it.
+pub const LINK_COOKIE: &str = "__Host-sealant_link";
+const LINK_DAYS: i64 = 1;
+
+/// This browser's link nonce, created if missing. Returns it and, when new,
+/// the cookie to set.
+fn link_nonce(headers: &HeaderMap) -> Result<(String, Option<String>), ApiError> {
+    if let Some(n) = auth::cookie_value(headers, LINK_COOKIE).filter(|n| n.len() == 64) {
+        return Ok((n.to_owned(), None));
+    }
+    let n = crypto::random_hex(32).map_err(|_| ApiError::Internal)?;
+    let cookie = format!(
+        "{LINK_COOKIE}={n}; Path=/; Max-Age={}; HttpOnly; Secure; SameSite=Lax",
+        LINK_DAYS * 86_400
+    );
+    Ok((n, Some(cookie)))
+}
+
+/// Argon2 off the async threads.
+pub async fn hash_password(pw: String) -> Result<String, ApiError> {
+    tokio::task::spawn_blocking(move || password::hash(&pw))
+        .await
+        .map_err(|_| ApiError::Internal)?
+        .map_err(|_| ApiError::Internal)
 }
 
 /// `{app}/auth/link#purpose=...&token=...`: the token rides in the fragment,
@@ -64,20 +101,36 @@ async fn email_token(
     purpose: &str,
     email: &str,
     pw: Option<&str>,
+    nonce: &str,
     minutes: i32,
 ) -> Result<String, ApiError> {
     let token = crypto::random_hex(32).map_err(|_| ApiError::Internal)?;
     let mut c = s.pools.system.acquire().await?;
-    db::auth::create_email_token(&mut c, purpose, &hash_token(&token), email, pw, minutes).await?;
+    db::auth::create_email_token(
+        &mut c,
+        db::auth::NewEmailToken {
+            purpose,
+            token_hash: &hash_token(&token),
+            email,
+            password_hash: pw,
+            browser_hash: &hash_token(nonce),
+            ttl_minutes: minutes,
+        },
+    )
+    .await?;
     Ok(token)
 }
 
-fn accepted() -> Response {
-    (
+fn accepted(cookie: Option<String>) -> Result<Response, ApiError> {
+    let mut res = (
         StatusCode::ACCEPTED,
         Json(json!({ "message": "Check your email for a link to continue." })),
     )
-        .into_response()
+        .into_response();
+    if let Some(c) = cookie {
+        auth::set_cookie(&mut res, &c)?;
+    }
+    Ok(res)
 }
 
 #[derive(Deserialize)]
@@ -96,16 +149,21 @@ pub async fn signup(
 ) -> Result<Response, ApiError> {
     let origin = Origin::from(peer, &headers, &s);
     let email = normalise_email(&b.email)?;
-    limited(&s, &origin, Some(&email))?;
+    limited(&s, &origin)?;
     password::check_new(&b.password, s.breached.as_ref())
         .await
         .map_err(|m| ApiError::BadRequest(m.into()))?;
+    send_allowed(&s, &origin, &email)?;
+    let (nonce, cookie) = link_nonce(&headers)?;
+    // Hash in both branches, off the async threads, so timing doesn't tell
+    // whether the address has an account (security review M3, finding 8).
+    let hash = hash_password(b.password.clone()).await?;
     let exists = {
         let mut c = s.pools.system.acquire().await?;
         db::auth::user_by_email(&mut c, &email).await?.is_some()
     };
     if exists {
-        let token = email_token(&s, "magic", &email, None, MAGIC_MINUTES).await?;
+        let token = email_token(&s, "magic", &email, None, &nonce, MAGIC_MINUTES).await?;
         let body = format!(
             "Someone tried to create a Sealant account with this address, but you already have one.\n\n\
              Sign in with this link (valid 15 minutes):\n{}\n\nIf this wasn't you, you can ignore this email.",
@@ -113,8 +171,7 @@ pub async fn signup(
         );
         mail::send(s.mailer.as_ref(), &email, "Your Sealant account", &body).await;
     } else {
-        let hash = password::hash(&b.password).map_err(|_| ApiError::Internal)?;
-        let token = email_token(&s, "signup", &email, Some(&hash), SIGNUP_MINUTES).await?;
+        let token = email_token(&s, "signup", &email, Some(&hash), &nonce, SIGNUP_MINUTES).await?;
         let body = format!(
             "Confirm your email to finish creating your Sealant account:\n{}\n\n\
              The link works for 24 hours. If you didn't sign up, ignore this email and no account is created.",
@@ -122,7 +179,7 @@ pub async fn signup(
         );
         mail::send(s.mailer.as_ref(), &email, "Confirm your email for Sealant", &body).await;
     }
-    Ok(accepted())
+    accepted(cookie)
 }
 
 #[derive(Deserialize)]
@@ -138,23 +195,36 @@ pub async fn magic_link(
 ) -> Result<Response, ApiError> {
     let origin = Origin::from(peer, &headers, &s);
     let email = normalise_email(&b.email)?;
-    limited(&s, &origin, Some(&email))?;
-    let token = email_token(&s, "magic", &email, None, MAGIC_MINUTES).await?;
+    limited(&s, &origin)?;
+    send_allowed(&s, &origin, &email)?;
+    let (nonce, cookie) = link_nonce(&headers)?;
+    let token = email_token(&s, "magic", &email, None, &nonce, MAGIC_MINUTES).await?;
     let body = format!(
         "Sign in to Sealant with this link (valid 15 minutes):\n{}\n\nIf you didn't ask for it, ignore this email.",
         link(&s, "/auth/link", &format!("purpose=magic&token={token}"))
     );
     mail::send(s.mailer.as_ref(), &email, "Your Sealant sign-in link", &body).await;
-    Ok(accepted())
+    accepted(cookie)
 }
 
 #[derive(Deserialize)]
 pub struct Consume {
     purpose: String,
     token: String,
+    /// The user confirmed signing in after being asked (the link was opened
+    /// in a browser other than the one that requested it).
+    #[serde(default)]
+    confirm: bool,
 }
 
 /// Uses a sign-up or magic link. Creates the account if there isn't one yet.
+///
+/// Links are bound to the browser that asked for them (security review M3,
+/// findings 1 and 2). Opened in that browser, the link signs in directly,
+/// uses the password chosen at sign-up and claims the browser's guest scans.
+/// Opened anywhere else (another device, or a link someone sent you), it
+/// answers 409 with the address and waits for an explicit confirmation; then
+/// it never sets a password and never claims guest scans.
 pub async fn consume(
     State(s): State<AppStateRef>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -162,59 +232,64 @@ pub async fn consume(
     Json(b): Json<Consume>,
 ) -> Result<Response, ApiError> {
     let origin = Origin::from(peer, &headers, &s);
-    limited(&s, &origin, None)?;
+    limited(&s, &origin)?;
     if !matches!(b.purpose.as_str(), "signup" | "magic") || b.token.len() != 64 {
         return Err(ApiError::BadRequest("This link isn't valid.".into()));
     }
+    let invalid = || ApiError::BadRequest("This link has expired or was already used. Ask for a new one.".into());
+    let token_hash = hash_token(&b.token);
     let mut tx = s.pools.system.begin().await?;
-    let t = db::auth::consume_email_token(&mut tx, &b.purpose, &hash_token(&b.token))
+    let peek = db::auth::peek_email_token(&mut tx, &b.purpose, &token_hash)
         .await?
-        .ok_or_else(|| {
-            ApiError::BadRequest("This link has expired or was already used. Ask for a new one.".into())
-        })?;
+        .ok_or_else(invalid)?;
+    let same_browser = auth::cookie_value(&headers, LINK_COOKIE)
+        .is_some_and(|n| crypto::same(&hash_token(n), &peek.browser_hash));
+    if !same_browser && !b.confirm {
+        tx.rollback().await?;
+        return Ok((StatusCode::CONFLICT, Json(json!({ "confirm_email": peek.email }))).into_response());
+    }
+    let t = db::auth::consume_email_token(&mut tx, &b.purpose, &token_hash)
+        .await?
+        .ok_or_else(invalid)?;
     let user = match db::auth::user_by_email(&mut tx, &t.email).await? {
         Some(u) => u,
         None => {
-            let u = db::auth::create_user(&mut tx, &t.email, t.password_hash.as_deref(), true).await?;
+            // A password typed in another browser isn't trusted: the account
+            // starts without one, and the owner can set it in Settings.
+            let pw = if same_browser { t.password_hash.as_deref() } else { None };
+            let u = db::auth::create_user(&mut tx, &t.email, pw, true).await?;
             audit_user(&mut tx, u.id, "account.created", &b.purpose, &origin.ip_prefix).await?;
             u
         }
     };
     tx.commit().await?;
-    sign_in_response(&s, &user, &origin, &headers, &b.purpose).await
+    let (cookies, pending) = sign_in_cookies(&s, &user, &origin, &headers, &b.purpose, same_browser).await?;
+    let mut res = Json(json!({ "mfa_required": pending })).into_response();
+    for c in cookies {
+        auth::set_cookie(&mut res, &c)?;
+    }
+    auth::set_cookie(&mut res, &auth::clear_cookie(LINK_COOKIE))?;
+    Ok(res)
 }
 
 /// Cookies to set after a first factor, and whether 2FA is still needed.
-/// Clears the guest cookie when its scans were claimed.
+/// `claim_guest` only when this browser is the one that started sign-in;
+/// clears the guest cookie when its scans were claimed.
 pub async fn sign_in_cookies(
     s: &AppStateRef,
     user: &db::auth::User,
     origin: &Origin,
     headers: &HeaderMap,
     how: &str,
+    claim_guest: bool,
 ) -> Result<(Vec<String>, bool), ApiError> {
-    let guest = guest::from_cookie(headers, s).await?;
+    let guest = if claim_guest { guest::from_cookie(headers, s).await? } else { None };
     let issued = auth::issue_session(s, user, origin, guest, how).await?;
     let mut cookies = vec![issued.cookie];
     if guest.is_some() && !issued.mfa_pending {
         cookies.push(auth::clear_cookie(guest::COOKIE));
     }
     Ok((cookies, issued.mfa_pending))
-}
-
-pub async fn sign_in_response(
-    s: &AppStateRef,
-    user: &db::auth::User,
-    origin: &Origin,
-    headers: &HeaderMap,
-    how: &str,
-) -> Result<Response, ApiError> {
-    let (cookies, pending) = sign_in_cookies(s, user, origin, headers, how).await?;
-    let mut res = Json(json!({ "mfa_required": pending })).into_response();
-    for c in cookies {
-        auth::set_cookie(&mut res, &c)?;
-    }
-    Ok(res)
 }
 
 pub async fn login(
@@ -225,7 +300,11 @@ pub async fn login(
 ) -> Result<Response, ApiError> {
     let origin = Origin::from(peer, &headers, &s);
     let email = normalise_email(&b.email)?;
-    limited(&s, &origin, Some(&email))?;
+    limited(&s, &origin)?;
+    let fail_key = format!("{email}|{}", origin.ip_prefix);
+    if s.limits.failed_logins.blocked(&fail_key) {
+        return Err(slow_down());
+    }
     let user = {
         let mut c = s.pools.system.acquire().await?;
         db::auth::user_by_email(&mut c, &email).await?
@@ -239,13 +318,19 @@ pub async fn login(
         .await
         .unwrap_or(false);
     let Some(user) = user.filter(|u| ok && u.password_hash.is_some()) else {
+        s.limits.failed_logins.hit(&fail_key);
         if let Some(u) = user_for_audit(&s, &email).await {
             let mut c = s.pools.system.acquire().await?;
             audit_user(&mut c, u, "signin.failed", "password", &origin.ip_prefix).await?;
         }
         return Err(ApiError::Unauthorized("Email or password is wrong."));
     };
-    sign_in_response(&s, &user, &origin, &headers, "password").await
+    let (cookies, pending) = sign_in_cookies(&s, &user, &origin, &headers, "password", true).await?;
+    let mut res = Json(json!({ "mfa_required": pending })).into_response();
+    for c in cookies {
+        auth::set_cookie(&mut res, &c)?;
+    }
+    Ok(res)
 }
 
 async fn user_for_audit(s: &AppStateRef, email: &str) -> Option<Uuid> {
@@ -328,7 +413,7 @@ pub async fn change_password(
     password::check_new(&b.new, s.breached.as_ref())
         .await
         .map_err(|m| ApiError::BadRequest(m.into()))?;
-    let hash = password::hash(&b.new).map_err(|_| ApiError::Internal)?;
+    let hash = hash_password(b.new.clone()).await?;
     db::auth::set_password(&mut c, user.id, Some(&hash)).await?;
     db::auth::revoke_all_sessions(&mut c, user.id, Some(ctx.session.id)).await?;
     audit_user(&mut c, user.id, "password.changed", "", &ctx.ip_prefix).await?;

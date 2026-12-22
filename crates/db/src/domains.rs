@@ -98,26 +98,17 @@ pub async fn verified_count(c: &mut PgConnection, workspace_id: Uuid) -> Result<
     .await
 }
 
-/// Queues a check by the worker unless one is already waiting or ran in the
-/// last minute. Tenant transaction cannot see jobs, so: system pool, with the
-/// workspace named in SQL. Returns false when rate-limited.
+/// Queues a check by the worker unless one is already waiting or running
+/// (a unique index enforces that) or one ran in the last minute. Tenant
+/// transactions can't see jobs, so: system pool, with the workspace named in
+/// SQL. Returns false when refused.
 pub async fn enqueue_check(c: &mut PgConnection, workspace_id: Uuid, id: Uuid) -> Result<bool, sqlx::Error> {
-    let recent = sqlx::query_scalar!(
-        r#"select exists (
-             select 1 from jobs j join domains d on d.id = j.domain_id
-             where j.domain_id = $1 and d.workspace_id = $2
-               and (j.status in ('queued', 'running') or j.run_after > now() - interval '1 minute')
-           ) as "e!""#,
-        id,
-        workspace_id
-    )
-    .fetch_one(&mut *c)
-    .await?;
-    if recent {
-        return Ok(false);
-    }
     let n = sqlx::query!(
-        "insert into jobs (kind, domain_id) select 'verify', id from domains where id = $1 and workspace_id = $2",
+        "insert into jobs (kind, domain_id)
+         select 'verify', d.id from domains d
+         where d.id = $1 and d.workspace_id = $2
+           and not exists (select 1 from jobs j where j.domain_id = d.id and j.run_after > now() - interval '1 minute')
+         on conflict (domain_id) where status in ('queued', 'running') do nothing",
         id,
         workspace_id
     )
@@ -161,8 +152,34 @@ pub async fn by_id(c: &mut PgConnection, id: Uuid) -> Result<Option<Domain>, sql
     .await
 }
 
-/// Worker, system pool: records a check. `error` None means the token was found.
-pub async fn record_check(c: &mut PgConnection, id: Uuid, error: Option<&str>) -> Result<(), sqlx::Error> {
+/// Worker, system pool: records a check. `error` None means the token was
+/// found. A newly verified domain still has to fit the plan's limit, checked
+/// under a per-workspace lock (security review M3, finding 6). Returns the
+/// error actually recorded.
+pub async fn record_check(c: &mut PgConnection, id: Uuid, error: Option<&str>) -> Result<Option<String>, sqlx::Error> {
+    let mut tx = sqlx::Connection::begin(&mut *c).await?;
+    let Some(d) = sqlx::query!("select workspace_id, verified_at from domains where id = $1 for update", id)
+        .fetch_optional(&mut *tx)
+        .await?
+    else {
+        return Ok(error.map(str::to_owned));
+    };
+    let mut error = error.map(str::to_owned);
+    if error.is_none() && d.verified_at.is_none() {
+        let key = format!("domains:{}", d.workspace_id);
+        sqlx::query!("select pg_advisory_xact_lock(hashtextextended($1, 0))", key)
+            .execute(&mut *tx)
+            .await?;
+        let verified = sqlx::query_scalar!(
+            r#"select count(*) as "n!" from domains where workspace_id = $1 and verified_at is not null"#,
+            d.workspace_id
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        if verified >= FREE_VERIFIED_DOMAINS {
+            error = Some("The Free plan includes 1 verified domain. Remove the other one first.".into());
+        }
+    }
     sqlx::query!(
         "update domains set last_checked_at = now(), last_error = $2,
                 verified_at = case when $2::text is null then coalesce(verified_at, now()) else null end
@@ -170,7 +187,8 @@ pub async fn record_check(c: &mut PgConnection, id: Uuid, error: Option<&str>) -
         id,
         error
     )
-    .execute(c)
+    .execute(&mut *tx)
     .await?;
-    Ok(())
+    tx.commit().await?;
+    Ok(error)
 }

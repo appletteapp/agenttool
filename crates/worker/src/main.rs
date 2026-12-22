@@ -259,8 +259,8 @@ async fn handle(state: Arc<State>, claimed: q::ClaimedScan) {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     telemetry::init();
-    let url = std::env::var("DATABASE_URL").context("DATABASE_URL is required")?;
-    db::migrate(&url).await.context("run migrations")?;
+    // The worker logs in as sealant_system; migrations are the `api migrate` step.
+    let url = std::env::var("DATABASE_SYSTEM_URL").context("DATABASE_SYSTEM_URL is required")?;
     let pool = db::Pools::system_only(&url)
         .await
         .context("connect to database")?;
@@ -351,10 +351,13 @@ async fn verify_job(state: &State, job_id: i64, domain_id: Uuid) {
         .unwrap_or_else(|| verify::default_bases(&d.host));
     let result = verify::check(&state.strict, &d.host, &d.method, &d.token, &bases).await;
     let was_verified = d.verified_at.is_some();
-    let error = result.err();
-    if let Err(e) = db::domains::record_check(&mut c, d.id, error.as_deref()).await {
-        tracing::warn!(error = %e, "could not record verification");
-    }
+    let error = match db::domains::record_check(&mut c, d.id, result.err().as_deref()).await {
+        Ok(recorded) => recorded,
+        Err(e) => {
+            tracing::warn!(error = %e, "could not record verification");
+            return;
+        }
+    };
     let action = match (&error, was_verified) {
         (None, _) => "domain.verified",
         (Some(_), true) => "domain.lost",

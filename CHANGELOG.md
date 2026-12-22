@@ -38,7 +38,41 @@
   - Settings for password, 2FA with recovery codes, sessions and activity, members, invites, the owner 2FA requirement, the audit log and new team workspaces.
   - A workspace switcher, and `withMediaQuery` for phone layouts.
   - Guest reports gain a "Save this report" bar.
-- **Tests:** 32 API tests (including an IDOR suite, a row-level-security bypass test, shared limits, verification scope, the 2FA gate, owner 2FA and OAuth against a fake GitHub), 4 worker tests (each verification method, redirect refusal, re-check and downgrade) and 3 new e2e flows (guest claim, TOTP sign-in, verifying a lab domain).
+### Fixed from the M3 security review
+- **High: email links could sign a victim into someone else's account and hand over their guest scans (login CSRF).**
+  - Links are now bound to the browser that asked for them by a `__Host-sealant_link` cookie hash.
+  - A link opened anywhere else answers "Sign in as x@…?" and waits for confirmation.
+  - Even after confirmation, such a link never claims guest scans and never uses a password.
+- **High: a rival sign-up could set an account's password.**
+  - A sign-up link opened in another browser creates the account without the submitted password.
+  - Using one sign-up link cancels every other pending sign-up link for that address.
+- **Medium: the services ran as the database superuser, so row-level security could be undone.**
+  - `sealant_app` and `sealant_system` are now non-superuser login roles. The API and the worker connect as them and check that at startup.
+  - Only a one-shot `api migrate` step (a Compose `migrate` service) holds the owner's credential and sets the roles' passwords.
+- **Medium: the meta-tag check matched anywhere in the page.** It now parses the HTML and accepts exactly one `<meta name="sealant-verify">` that is a direct child of `<head>`. Comments, scripts, templates, JSON and body content never count.
+- **Medium: verification fell back to plain http.** It is now https-only in production.
+- **Medium: the 1-verified-domain limit could be raced.**
+  - It is enforced when the worker records the result, under a per-workspace lock.
+  - A unique index allows one waiting check per domain.
+- **Medium: production could silently store live sign-in links.** Release builds refuse to start without `RESEND_API_KEY`; the outbox exists in debug builds only.
+- **Low: sign-up timing leaked whether an address exists, and Argon2 ran on the async threads.**
+  - Both sign-up branches now hash.
+  - All password hashing runs on the blocking pool.
+- **Low: anyone could lock an address out of sign-in.**
+  - Limits are keyed by address and network, and only failed passwords count.
+  - The limiter's key map is bounded.
+- **Low: workspace names could carry phishing text into invite emails.**
+  - Names must be plain words: no control characters, links or markup.
+  - The invite email labels the name as chosen by members.
+  - Each workspace can send 50 invites a day and hold 20 domains.
+- **Hardening:**
+  - Sessions waiting for 2FA expire after 10 minutes.
+  - Verification first honours `sealant-optout`.
+  - `Debug` output of users and sessions redacts hashes, secrets and CSRF tokens.
+  - The app role lost its unneeded audit-log grant.
+  - A test asserts that every table the app role can reach forces row-level security.
+
+- **Tests:** 39 API tests (including an IDOR suite, a row-level-security bypass test, shared limits, verification scope, the 2FA gate, owner 2FA and OAuth against a fake GitHub), 6 worker tests (each verification method, redirect refusal, hidden meta tags, https-only, re-check and downgrade) and 3 new e2e flows (guest claim, TOTP sign-in, verifying a lab domain).
 
 ## M2. Deep client analysis (unreleased)
 

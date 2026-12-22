@@ -277,7 +277,8 @@ async fn finish(
         }
     };
     tx.commit().await?;
-    let (cookies, pending) = sign_in_cookies(s, &user, origin, headers, p.name).await?;
+    // The flow cookie proved this browser started sign-in, so it may claim guest scans.
+    let (cookies, pending) = sign_in_cookies(s, &user, origin, headers, p.name, true).await?;
     let mut out = redirect(if pending { "/auth/2fa" } else { "/app" });
     for c in cookies {
         auth::set_cookie(&mut out, &c)?;

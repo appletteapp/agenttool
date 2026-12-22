@@ -99,13 +99,23 @@ pub struct NewWorkspace {
     name: String,
 }
 
+/// Names appear in invite emails from Sealant's own address, so no control
+/// characters, links or markup (security review M3, finding 10).
 fn valid_name(name: &str) -> Result<String, ApiError> {
     let n = name.trim();
     if n.is_empty() || n.chars().count() > 80 {
         return Err(ApiError::BadRequest("Use a name of 1 to 80 characters.".into()));
     }
+    let lower = n.to_ascii_lowercase();
+    if n.chars().any(char::is_control) || n.contains(['<', '>']) || lower.contains("://") || lower.contains("www.") {
+        return Err(ApiError::BadRequest("Use plain words for the name, without links.".into()));
+    }
     Ok(n.to_owned())
 }
+
+/// Invitations per workspace per day, and domains per workspace.
+const INVITES_PER_DAY: i64 = 50;
+const DOMAINS_PER_WORKSPACE: usize = 20;
 
 pub async fn create(
     State(s): State<AppStateRef>,
@@ -330,13 +340,17 @@ pub async fn invite(
     }
     let token = crypto::random_hex(32).map_err(|_| ApiError::Internal)?;
     let mut tx = db::tenant(&s.pools.app, &w.scope()).await?;
+    if db::workspaces::invites_today(&mut tx, ws).await? >= INVITES_PER_DAY {
+        return Err(ApiError::TooMany("This workspace has sent today's 50 invitations.".into()));
+    }
     db::workspaces::invite(&mut tx, ws, &email, role, &hash_token(&token), w.user_id).await?;
     tx.commit().await?;
     let body = format!(
-        "You've been invited to the Sealant workspace \"{}\" as {}.\n\nAccept the invitation (valid 7 days):\n{}/invite#token={token}\n\n\
-         Sign in or sign up with this address ({email}) to accept.",
-        m.name,
+        "You've been invited to a Sealant workspace as {}.\n\nWorkspace name (chosen by its members): \"{}\"\n\n\
+         Accept the invitation (valid 7 days):\n{}/invite#token={token}\n\n\
+         Sign in or sign up with this address ({email}) to accept. If you don't know this workspace, ignore this email.",
         role.as_str(),
+        m.name,
         s.app_origin
     );
     mail::send(
@@ -464,6 +478,9 @@ pub async fn add_domain(
     }
     let token = crypto::random_hex(16).map_err(|_| ApiError::Internal)?;
     let mut tx = db::tenant(&s.pools.app, &w.scope()).await?;
+    if db::domains::list(&mut tx, ws).await?.len() >= DOMAINS_PER_WORKSPACE {
+        return Err(ApiError::BadRequest("A workspace can hold 20 domains. Remove one first.".into()));
+    }
     let d = db::domains::add(&mut tx, ws, &host, &b.method, &token)
         .await?
         .ok_or_else(|| ApiError::BadRequest("This domain is already in the workspace.".into()))?;
@@ -519,6 +536,14 @@ pub async fn check_domain(
 #[cfg(test)]
 mod tests {
     use super::domain_host;
+
+    #[test]
+    fn workspace_names_are_plain_words() {
+        assert_eq!(super::valid_name("  Acme team ").unwrap(), "Acme team");
+        for bad in ["", "Your account is suspended, verify at https://evil.example", "a\nb", "<b>x</b>", "go to www.evil.example"] {
+            assert!(super::valid_name(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn domain_names_are_validated_without_a_port_policy() {
