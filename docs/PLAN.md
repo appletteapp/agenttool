@@ -1,0 +1,221 @@
+# Sealant: plan
+
+Source of truth: `docs/BRIEF.md`. This file covers the repo layout, a first draft of the data model and API, the M0 task list, and every assumption. Data model and API are drafts: each later milestone revisits its slice before building.
+
+## 1. Repo layout
+
+Rooted in this folder (not a `sealant/` subfolder).
+
+```text
+./
+├── CLAUDE.md                     # verbatim from the brief
+├── CHANGELOG.md
+├── .env.example                  # every key, no values
+├── .gitignore                    # .env, target/, node_modules/, playwright artefacts
+├── Cargo.toml                    # workspace; shared lints (unwrap_used, expect_used = deny)
+├── Cargo.lock                    # committed
+├── rust-toolchain.toml           # stable + rustfmt + clippy
+├── clippy.toml                   # disallowed-types: reqwest::Client, reqwest::ClientBuilder
+├── deny.toml                     # cargo-deny: licences, advisories, bans, sources
+├── .sqlx/                        # sqlx offline query data, committed (from M1)
+├── docs/                         # BRIEF.md (never edited), PLAN.md, the split docs
+├── crates/
+│   ├── api/                      # bin: Axum API, /healthz, SSE, auth, webhooks
+│   ├── worker/                   # bin: job loop, runs checks and AI tasks
+│   ├── scanner-core/             # Check trait, ScanContext, Finding, scheduler, scoring
+│   │   └── presets/*.toml
+│   ├── checks/                   # one module per family: secrets, backend, auth, llm, web, infra, code
+│   ├── safe-http/                # lib: SSRF-safe client; bin `egress-proxy` for Chromium
+│   ├── browser/                  # chromiumoxide wrapper (M2)
+│   ├── js-analysis/              # oxc, secret rules, source maps (M2)
+│   ├── ai/                       # LlmProvider, providers, prompts/, schemas/, evals/ (M4)
+│   ├── billing/                  # PaymentProvider, Paystack, Hubtel (M6)
+│   ├── db/                       # sqlx models + migrations/
+│   ├── crypto/                   # envelope encryption (M3/M4)
+│   └── cli/                      # `sealant scan <url>` (M9)
+├── apps/web/                     # React 19 + TS strict + Vite + Tailwind v4
+│   ├── src/lib/adapters/         # the only place hooks are allowed
+│   ├── src/components/           # Button, Input, Tag, Panel, Dialog, Rail
+│   ├── src/routes/               # each route inside an ErrorBoundary class
+│   ├── eslint-rules/             # local rule: no hooks outside adapters
+│   └── e2e/                      # Playwright
+├── fixtures/vuln-lab/            # Cargo package `vuln-lab`; binds 127.0.0.1 only
+│   ├── src/                      # one module per fixture app, each with a clean twin
+│   └── apps/<app>/{vuln,clean}/  # static bundles, HTML, planted files
+├── deploy/
+│   ├── docker-compose.yml        # postgres, api, worker, chromium, egress, web, caddy, ollama (profile)
+│   ├── Caddyfile
+│   └── egress-firewall.nft       # blocks private ranges + metadata on the scan network
+├── scripts/ci.sh                 # same steps as CI, runnable locally
+├── .github/workflows/ci.yml      # actions pinned by commit SHA
+└── .claude/agents/security-reviewer.md
+```
+
+Crates that have nothing to do until a later milestone (`browser`, `js-analysis`, `ai`, `billing`, `crypto`, `cli`) are **not created in M0**. Each arrives with the milestone that needs it.
+
+## 2. Data model (first draft)
+
+PostgreSQL 16. All ids are `uuid` (v7, generated in Rust) unless noted. All timestamps are `timestamptz`. `M<n>` marks when a table arrives.
+
+### Identity and tenancy
+
+| Table | Key columns | Indexes and constraints |
+| --- | --- | --- |
+| `guest_sessions` (M1) | id, token_hash (sha256 of cookie), ip_prefix (`inet`, /32 or /64), created_at, expires_at (+24 h), claimed_by_workspace_id null | unique token_hash; index expires_at |
+| `users` (M3) | id, email (citext), email_verified_at, password_hash null (argon2id), totp_secret_enc null, created_at | unique email |
+| `oauth_identities` (M3) | user_id, provider (`github`/`google`), subject | unique (provider, subject) |
+| `sessions` (M3) | tower-sessions Postgres store | its own schema |
+| `workspaces` (M3) | id, name, kind (`personal`/`team`), plan_id, require_owner_2fa, keep_off_cloud_ai | |
+| `memberships` (M3) | workspace_id, user_id, role (`owner`/`admin`/`member`/`viewer`) | pk (workspace_id, user_id) |
+| `audit_log` (M3) | id, workspace_id null, user_id null, action, target, ip_prefix, at, meta jsonb (never secrets) | index (workspace_id, at) |
+
+### Scans
+
+| Table | Key columns | Indexes and constraints |
+| --- | --- | --- |
+| `scans` (M1) | id, workspace_id null, guest_session_id null, target_url, target_host, preset_id, max_mode, verified_at_start bool, status (`queued`/`running`/`done`/`failed`/`cancelled`), grade, score, ai_cost_credits, created_at, started_at, finished_at, expires_at | **CHECK exactly one of workspace_id, guest_session_id**; index (workspace_id, created_at desc); index (guest_session_id); index (target_host, created_at) |
+| `jobs` (M1) | id bigserial, kind (`scan`/`retest`/`monitor`), scan_id, status (`queued`/`running`/`done`/`failed`), run_after, locked_at, locked_by, attempts, last_error | **partial index (run_after) where status = 'queued'**, claimed with `FOR UPDATE SKIP LOCKED`; a lock older than 12 min (scan hard stop 10 min + margin) is reclaimed |
+| `scan_events` (M1) | id bigserial, scan_id, stage, kind, payload jsonb, at | index (scan_id, id). SSE resumes with `id > Last-Event-ID` |
+| `findings` (M1) | id, scan_id, workspace_id null, check_id, family, title, severity, confidence, cwe, owasp, location jsonb, evidence text (≤ 8 KB, already redacted), secret_fingerprint null (sha256 + first4/last4, **no value column exists**), impact, fix, status, dedupe_key, first_seen, last_seen | index (scan_id, severity); **unique (workspace_id, dedupe_key)** on a separate `finding_tracks` table so per-scan rows stay immutable |
+| `finding_tracks` (M3) | workspace_id, dedupe_key, status, status_reason, first_seen, last_seen | pk (workspace_id, dedupe_key) |
+| `fix_prompts` (M4) | finding_id, builder, prompt, prompt_version, model | pk (finding_id, builder) |
+| `ai_outputs` (M4) | id, scan_id, task, provider, model, prompt_version, input_tokens, output_tokens, cost_credits, schema_valid | index scan_id |
+| `host_daily_counters` (M1) | host, day (`date`), unverified_scans, running_scans | pk (host, day). **Shared across every user and guest**, enforces 20 unverified a day and 3 concurrent per host |
+| `ip_daily_counters` (M1) | ip_prefix, day, guest_scans | pk (ip_prefix, day). Guest limit of 3 a day per /32 or /64 |
+| `scanner_optouts` (M1) | host, checked_at, opted_out | pk host. Cache of DNS TXT `sealant-optout` |
+
+### Verification, keys and accounts for scanning
+
+| Table | Key columns | Indexes and constraints |
+| --- | --- | --- |
+| `domains` (M3) | id, workspace_id, host, method (`dns`/`file`/`meta`), token, verified_at null, last_checked_at, covers_subdomains (true only for dns) | unique (workspace_id, host) |
+| `ai_keys` (M4) | id, workspace_id, provider, base_url null, wrapped_dek, nonce, ciphertext, last4, monthly_cap_credits null | index workspace_id |
+| `workspace_deks` (M4) | workspace_id, wrapped_dek, master_key_version | pk workspace_id |
+| `model_choices` (M4) | workspace_id, task, primary (provider, model), fallback (provider, model) | pk (workspace_id, task) |
+| `test_accounts` (M5) | id, workspace_id, domain_id, label, login_recipe jsonb, password_enc null, saved bool | deleted after the scan unless `saved` |
+
+### Billing (M6)
+
+| Table | Key columns | Indexes and constraints |
+| --- | --- | --- |
+| `plans` | id (`guest`/`free`/`builder`/`team`/`agency`), limits jsonb, prices jsonb (USD + GHS, monthly + yearly) | |
+| `subscriptions` | workspace_id, plan_id, provider, provider_ref, status, period_end, grace_until | unique (provider, provider_ref) |
+| `usage_counters` | workspace_id, period_start, scans, credits | pk (workspace_id, period_start) |
+| `payment_events` | provider, event_id, received_at, verified bool, processed_at | **unique (provider, event_id)**, so each event is processed once |
+
+### Reports and monitoring (M7)
+
+| Table | Key columns | Indexes and constraints |
+| --- | --- | --- |
+| `share_links` | id, scan_id, token_hash (sha256 of a 128-bit token), expires_at (+7 d), revoked_at | unique token_hash |
+| `monitors` | id, workspace_id, target_url, preset_id, cadence, next_run_at, paused | index next_run_at where not paused |
+| `notification_channels` | id, workspace_id, kind, config_enc | |
+
+### Row-level security (M3)
+
+- The API connects as `sealant_app`, which does **not** own the tables. Every tenant table has `ENABLE` and `FORCE ROW LEVEL SECURITY`.
+- Each request runs in a transaction that starts with `SET LOCAL app.workspace_ids = '<ids>'` and `SET LOCAL app.guest_session_id = '<id>'`.
+- The policy for `scans`, `findings` and related tables is: `workspace_id = ANY(current_setting('app.workspace_ids')::uuid[]) OR guest_session_id = current_setting('app.guest_session_id', true)::uuid`.
+- The worker connects as `sealant_worker`, a separate role with `BYPASSRLS`. It reads only the scan it locked.
+- **Claiming guest scans (M3):** in one transaction, set `workspace_id`, clear `guest_session_id` and mark the guest session claimed. Only the session that owns the cookie can claim.
+- **In M1**, before row-level security exists, every scan query filters on `guest_session_id` in SQL.
+
+## 3. API (first draft)
+
+Callers: **public** = anyone; **guest** = holds a guest-session cookie (Turnstile passed at creation); **member+** = signed in with that role or higher in the workspace in the path or body; **signed** = provider signature verified, then re-fetched from the provider. Every state-changing cookie route needs an Origin check and a CSRF token (from M3; in M1 the Origin check plus SameSite=Lax).
+
+| Method and path | Caller | Milestone | Notes |
+| --- | --- | --- | --- |
+| GET `/healthz` | public | M0 | `{status:"ok"}`; DB ping from M1 |
+| POST `/api/guest/session` | public | M1 | Turnstile token in the body; sets the cookie (HttpOnly, Secure, SameSite=Lax, 24 h) |
+| POST `/api/scans` | guest, member+ | M1 | url, preset, options. Runs intake, the SSRF guard, quotas, per-host limits and opt-out, then enqueues |
+| GET `/api/scans/:id` | owner of scan | M1 | Scan plus findings. Redacted for guests and unverified scans |
+| GET `/api/scans/:id/events` | owner of scan | M1 | SSE; honours `Last-Event-ID` |
+| POST `/api/scans/:id/cancel` | owner, member+ | M1 | Per-scan kill switch |
+| GET `/api/presets` | public | M1 | Filtered by caller plan |
+| POST `/api/auth/signup`, `/login`, `/logout`, `/verify-email`, `/magic-link`, `/magic-link/consume` | public | M3 | Rate-limited; HIBP range check on signup |
+| GET `/api/auth/oauth/:provider/start`, `/callback` | public | M3 | github, google; state + PKCE |
+| POST `/api/auth/totp/enroll`, `/totp/verify` | signed-in | M3 | |
+| GET `/api/me`; GET `/api/sessions`; DELETE `/api/sessions/:id` | signed-in | M3 | |
+| POST `/api/guest/claim` | signed-in + guest cookie | M3 | Moves guest scans into the personal workspace |
+| GET, POST `/api/workspaces`; GET, PATCH `/api/workspaces/:ws` | member+ / owner | M3 | |
+| GET, POST, PATCH, DELETE `/api/workspaces/:ws/members` | admin+ | M3 | Session rotation on role change |
+| GET `/api/workspaces/:ws/scans` | viewer+ | M3 | |
+| PATCH `/api/workspaces/:ws/findings/:key` | member+ | M3 | Status: fixed, accepted_risk (reason), false_positive |
+| GET, POST, DELETE `/api/workspaces/:ws/domains`; POST `.../domains/:id/check` | admin+ (read: viewer+) | M3 | Verification wizard and "Check now" |
+| GET `/api/workspaces/:ws/audit` | admin+ | M3 | |
+| GET, POST, DELETE `/api/workspaces/:ws/ai-keys`; POST `.../ai-keys/:id/test` | admin+ | M4 | Returns last4 only |
+| GET, PUT `/api/workspaces/:ws/models` | admin+ | M4 | Primary and fallback per task |
+| POST `/api/scans/:id/ai-bridge/:task_id` | owner of scan | M4 | Browser posts Ollama results back; schema-validated |
+| POST `/api/scans/:id/findings/:fid/retest` | member+ | M5 | |
+| GET, POST, DELETE `/api/workspaces/:ws/test-accounts` | admin+ | M5 | |
+| POST `/api/admin/kill-switch` | operator token | M5 | Global stop |
+| GET `/api/plans` | public | M6 | Prices in USD and GHS |
+| POST `/api/workspaces/:ws/billing/checkout` | owner | M6 | Paystack or Hubtel |
+| GET `/api/workspaces/:ws/usage` | viewer+ | M6 | |
+| POST `/api/webhooks/paystack` | signed | M6 | HMAC-SHA512 over the raw body, then re-fetch the transaction; once per event id |
+| POST `/api/webhooks/hubtel` | callback, untrusted | M6 | Body ignored except the reference; confirmed through the status API |
+| GET `/api/scans/:id/export/:format` | viewer+ | M7 | md, pdf, json, sarif (by plan) |
+| POST, DELETE `/api/scans/:id/share` | admin+ | M7 | Verified scans only |
+| GET `/api/share/:token` | public with token | M7 | Never shows secret values |
+| GET `/api/badge/:token.svg` | public | M7 | Grade only |
+| CRUD `/api/workspaces/:ws/monitors`, `/notifications` | admin+ | M7 | Webhook URLs go through safe-http |
+| POST `/api/workspaces/:ws/sources/github`, `/zip`, `/openapi` | member+ | M8 | ZIP 50 MB cap, never executed |
+
+The OpenAPI spec is generated by utoipa from M1. The frontend types are generated from it by openapi-typescript.
+
+## 4. M0 task list (in order)
+
+**Blocked** = needs Rust or Docker, which are not installed yet. Everything else can be built and verified now.
+
+1. `git init -b main`; first commit holds `docs/BRIEF.md`, `docs/KICKOFF.md` and this plan; then branch `m0-foundations`.
+2. Split the brief verbatim (KICKOFF Step 3 table) into `CLAUDE.md`, `.claude/agents/security-reviewer.md`, `docs/SPEC.md`, `CHECKS.md`, `PRESETS.md`, `AI.md`, `THREAT_MODEL.md`, `PLANS.md`, `DESIGN.md`, `MILESTONES.md` and `OPEN_QUESTIONS.md`. `BRIEF.md` stays untouched.
+3. `CHANGELOG.md`, `.env.example` and `.gitignore`.
+4. **Web app** (`apps/web`): Vite, React 19, TS strict, Tailwind v4 via `@tailwindcss/vite`, the `@theme` tokens from the brief, Fontsource Archivo and Martian Mono, React Router 7 (declarative), MobX, Phosphor and Radix.
+   - Adapters: `withRouter`, `withTheme` (light, dark, system) and `withMediaQuery`.
+   - A class `ErrorBoundary` around each route.
+   - Scripts: `typecheck`, `lint`, `test`, `e2e`.
+5. **ESLint rule:** a local rule that flags any `use[A-Z]*` call or hook import outside `src/lib/adapters/`. A Vitest test runs ESLint on a bad sample and asserts it fails, plus a good sample that passes. This covers checklist item 4.
+6. **Base class components:** Button, Input, Tag (filled, outlined and hatched shapes, word always shown, clipped corners and punched hole), Panel, Dialog (Radix inside a class) and Rail. Each gets a Vitest test.
+7. **`/design-system` route** showing every token and component in light and dark, with a Playwright test that checks both themes (checklist item 3).
+8. **Blocked: Cargo workspace.** Root `Cargo.toml` with workspace lints (`clippy::unwrap_used`, `clippy::expect_used` = deny, allowed in tests), `clippy.toml` banning `reqwest::Client` and `reqwest::ClientBuilder`, `rust-toolchain.toml` and `deny.toml`.
+   - M0 crates: `api` (Axum, `/healthz`, tracing with the redacting field layer stubbed), `scanner-core` (Check trait, Finding and Severity types, plus scoring and grade functions with tests, since they are pure), `safe-http` (crate skeleton plus the `vuln-lab` feature's `compile_error!` guard for release builds; the real client comes in M1), `db` (sqlx migrate setup, empty first migration) and `worker` (bin that starts and idles).
+9. **Blocked: vuln-lab** (`fixtures/vuln-lab`, package `vuln-lab`, binds 127.0.0.1 only), with its first two apps:
+   - **express-api:** imitates Express (`X-Powered-By`). The vulnerable twin has missing headers, a reflective CORS policy with credentials, an exposed `/.env` and `/.git/HEAD`, and a cookie without flags. The clean twin has none of these. Serves HTTP plus HTTPS from a test CA generated by `rcgen` at startup.
+   - **vite-supabase:** static Vite build output containing a planted `service_role` JWT, a `VITE_` secret, a source map and `dangerouslyAllowBrowser`, plus a fake PostgREST root. The clean twin has the anon key only. Both are consumed starting in M2.
+   - Smoke tests that each app starts and serves.
+10. **Blocked: deploy.** `deploy/docker-compose.yml` (postgres, api, worker, chromium, egress placeholder, web, caddy, ollama under a profile), Dockerfiles (multi-stage, non-root), `Caddyfile` and `egress-firewall.nft` as a draft. Chromium gets non-root, read-only, a seccomp profile and limits.
+11. **CI:** `scripts/ci.sh` runs fmt, clippy, test, cargo-deny, cargo-audit, then pnpm typecheck, lint, test, e2e and audit. `.github/workflows/ci.yml` calls the same steps, with actions pinned by SHA. Verify by running `scripts/ci.sh` on a fresh local `git clone` (blocked for the Rust half).
+12. Run all checks; run the security-reviewer subagent on `main...m0-foundations`; fix findings; tick `docs/MILESTONES.md`; CHANGELOG entry; commits; report.
+
+If Rust and Docker are still missing when I reach task 8, I'll build and verify tasks 1 to 7, write tasks 8 to 11 as files, and report the Rust and Docker checks as not run.
+
+## 5. Assumptions
+
+Accepted from the Step 1 questions (you replied "continue"):
+
+1. You install Rust (rustup) and Docker Desktop yourself. Until then, gates that need them stay open and are reported as not run.
+2. The repo root is this folder. I run `git init -b main` with the docs as the first commit.
+3. vuln-lab is one Rust crate that imitates each stack (static bundles, fake PostgREST, Next.js version markers). It does not run real Express, Next.js or Supabase.
+4. Tests and e2e start the API and worker natively against vuln-lab on 127.0.0.1. Compose is for running the app. The `vuln-lab` feature lets safe-http reach 127.0.0.1 on any port, in debug builds only, and a `compile_error!` stops release builds that enable it.
+5. DNS checks go through a resolver trait over hickory. Tests use an in-memory fake resolver.
+6. Legacy TLS 1.0/1.1 detection uses the `openssl` crate (vendored), in the worker only. If the fixture can't serve TLS 1.0 on macOS, that one check is deferred and reported.
+7. The brief's passive list stands: signature-only exposed-file checks, a 512-byte read cap and Gentle intensity on unverified domains.
+8. The Supabase table check uses `HEAD` with `Prefer: count=exact` instead of `limit=1`, so row contents are never fetched. This is reported as a change from the brief in M5.
+9. CI is a GitHub Actions workflow plus `scripts/ci.sh`. "Passes on a clean clone" is shown by running the script on a fresh local `git clone`.
+10. M1 guest sessions use a `guest_sessions` table and a random token in an HttpOnly cookie, with nullable `workspace_id` and `guest_session_id` on `scans`. M3 adds tower-sessions and the claim flow.
+11. `X-Forwarded-For` is trusted only from the configured Caddy address. IPv6 clients are grouped by /64.
+12. Free keeps active checks on one verified domain, as the plan tables say. The open question stays open.
+13. Turnstile uses Cloudflare's published test keys in CI, checked against Cloudflare's docs in M1.
+
+New in this plan:
+
+14. The clippy command is `cargo clippy --all-targets -- -D warnings`, the stricter of the two.
+15. Crates with no M0 work (`browser`, `js-analysis`, `ai`, `billing`, `crypto`, `cli`) are created in the milestone that needs them, not as empty stubs.
+16. The egress proxy is a binary inside `safe-http` (`egress-proxy`), sharing the same guard code, with its own Compose service. It's a placeholder in M0 and is built in M2, when Chromium needs it.
+17. The M1 TLS check uses its own certificate verifier that records problems instead of refusing the connection. It lives inside that check only, so a bad certificate becomes a finding rather than an error. Every other client keeps normal verification.
+18. Findings stay immutable per scan. Cross-scan status (fixed, accepted risk, false positive, first and last seen) lives in `finding_tracks`, keyed on `(workspace_id, dedupe_key)`.
+19. The worker uses a separate Postgres role with `BYPASSRLS` and only touches the scan it locked. The API role never bypasses row-level security.
+20. Share-link and guest tokens are stored only as SHA-256 hashes.
+21. Frontend version pins are the current stable releases on the day they're installed, recorded in the lockfile. External API and model IDs are not touched in M0.
+22. Node 25 is used locally. CI pins Node 24 LTS.
