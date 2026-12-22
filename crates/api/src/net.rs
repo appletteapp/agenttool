@@ -10,13 +10,15 @@ pub fn client_ip(peer: SocketAddr, headers: &HeaderMap, trusted_proxy: Option<Ip
     if Some(peer_ip) != trusted_proxy.map(canonical) {
         return peer_ip;
     }
-    headers
+    // The literal last entry: if the proxy's own entry doesn't parse, fall
+    // back to the peer rather than an earlier, client-supplied one.
+    let last = headers
         .get_all("x-forwarded-for")
         .iter()
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(','))
-        .filter_map(|s| s.trim().parse::<IpAddr>().ok())
-        .next_back()
+        .next_back();
+    last.and_then(|s| s.trim().parse::<IpAddr>().ok())
         .map(canonical)
         .unwrap_or(peer_ip)
 }
@@ -74,5 +76,8 @@ mod tests {
             "198.51.100.20".parse::<IpAddr>().unwrap()
         );
         assert_eq!(client_ip(from_proxy, &h, None), proxy);
+        let mut junk = HeaderMap::new();
+        junk.insert("x-forwarded-for", HeaderValue::from_static("6.6.6.6, not-an-ip"));
+        assert_eq!(client_ip(from_proxy, &junk, Some(proxy)), proxy);
     }
 }

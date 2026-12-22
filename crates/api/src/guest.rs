@@ -10,13 +10,13 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde::Deserialize;
-use serde_json::json;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::{AppStateRef, error::ApiError, net};
 
-pub const COOKIE: &str = "sealant_guest";
+/// `__Host-`: Secure, Path=/ and no Domain, so a sibling subdomain can't set or overwrite it.
+pub const COOKIE: &str = "__Host-sealant_guest";
 
 #[derive(Deserialize)]
 pub struct NewSession {
@@ -47,7 +47,11 @@ pub async fn create_session(
         "{COOKIE}={token}; Path=/; Max-Age={}; HttpOnly; Secure; SameSite=Lax",
         db::guests::GUEST_HOURS * 3600
     );
-    let mut res = Json(json!({ "expires_at": guest.expires_at })).into_response();
+    let expires = guest
+        .expires_at
+        .format(&time::format_description::well_known::Rfc3339)
+        .map_err(|_| ApiError::Internal)?;
+    let mut res = Json(serde_json::json!({ "expires_at": expires })).into_response();
     res.headers_mut().insert(
         header::SET_COOKIE,
         HeaderValue::from_str(&cookie).map_err(|_| ApiError::Internal)?,

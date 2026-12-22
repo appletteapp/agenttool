@@ -24,6 +24,8 @@ pub trait Verify: Send + Sync {
 pub struct Cloudflare {
     client: Client,
     secret: String,
+    /// The app's host name; a token solved on any other site is refused.
+    expected_host: String,
 }
 
 #[derive(Deserialize)]
@@ -31,6 +33,14 @@ struct SiteverifyResponse {
     success: bool,
     #[serde(rename = "error-codes", default)]
     error_codes: Vec<String>,
+    hostname: Option<String>,
+}
+
+/// Cloudflare's test secrets always report hostname "example.com" (testing docs above).
+fn is_test_secret(secret: &str) -> bool {
+    secret.starts_with("1x0000000000")
+        || secret.starts_with("2x0000000000")
+        || secret.starts_with("3x0000000000")
 }
 
 #[async_trait]
@@ -59,8 +69,13 @@ impl Verify for Cloudflare {
             serde_json::from_slice(&res.body).map_err(|e| format!("siteverify: {e}"))?;
         if !parsed.success {
             tracing::info!(codes = ?parsed.error_codes, "turnstile rejected a token");
+            return Ok(false);
         }
-        Ok(parsed.success)
+        if !is_test_secret(&self.secret) && parsed.hostname.as_deref() != Some(self.expected_host.as_str()) {
+            tracing::warn!(hostname = ?parsed.hostname, "turnstile token was solved on another site");
+            return Ok(false);
+        }
+        Ok(true)
     }
 }
 
@@ -76,13 +91,21 @@ impl Verify for Fake {
     }
 }
 
-pub fn from_env(client: Client) -> anyhow::Result<Arc<dyn Verify>> {
+pub fn from_env(client: Client, app_origin: &str) -> anyhow::Result<Arc<dyn Verify>> {
     #[cfg(feature = "vuln-lab")]
-    if std::env::var("SEALANT_VULN_LAB").is_ok() {
+    if std::env::var("SEALANT_VULN_LAB").as_deref() == Ok("1") {
         tracing::warn!("vuln-lab mode: Turnstile accepts only the dummy token, without calling Cloudflare");
         return Ok(Arc::new(Fake));
     }
     let secret = std::env::var("TURNSTILE_SECRET").ok().filter(|s| !s.is_empty());
     let secret = secret.ok_or_else(|| anyhow::anyhow!("TURNSTILE_SECRET is required"))?;
-    Ok(Arc::new(Cloudflare { client, secret }))
+    let expected_host = url::Url::parse(app_origin)?
+        .host_str()
+        .unwrap_or_default()
+        .to_owned();
+    Ok(Arc::new(Cloudflare {
+        client,
+        secret,
+        expected_host,
+    }))
 }

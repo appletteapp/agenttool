@@ -271,3 +271,6 @@ Still open for M2:
 - The rest of the family E and F passive checks (see docs/OPEN_QUESTIONS.md).
 - Pinning base images by digest, and HSTS at the TLS terminator (from the M0 review).
 - Compose still unverified: Docker isn't installed.
+- A DOCKER-USER firewall rule dropping private ranges from the worker's `outbound` bridge, as a second layer before the egress proxy (M1 review).
+- Replace SSE polling with LISTEN/NOTIFY if stream load grows (streams are capped meanwhile).
+- The front proxy in front of Caddy must set X-Forwarded-For. Confirm with the hosting choice.

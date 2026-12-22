@@ -6,6 +6,8 @@ use uuid::Uuid;
 /// A running job whose lock is older than this is handed out again.
 /// Scans hard-stop at 10 minutes, so 12 leaves a margin.
 pub const STALE_LOCK_MINUTES: f64 = 12.0;
+/// A scan whose worker died is tried at most this many times in total.
+pub const MAX_ATTEMPTS: i32 = 3;
 
 pub struct Claimed {
     pub job_id: i64,
@@ -22,11 +24,13 @@ pub async fn claim(pool: &PgPool, worker: &str) -> Result<Option<Claimed>, sqlx:
     let job = sqlx::query!(
         "select j.id, j.scan_id from jobs j
          where (j.status = 'queued' and j.run_after <= now())
-            or (j.status = 'running' and j.locked_at < now() - make_interval(mins => $1::float8::int))
+            or (j.status = 'running' and j.locked_at < now() - make_interval(mins => $1::float8::int)
+                and j.attempts < $2)
          order by j.run_after
          limit 1
          for update skip locked",
-        STALE_LOCK_MINUTES
+        STALE_LOCK_MINUTES,
+        MAX_ATTEMPTS
     )
     .fetch_optional(&mut *tx)
     .await?;
@@ -194,6 +198,30 @@ pub async fn release_cancelled(pool: &PgPool, job_id: i64) -> Result<(), sqlx::E
     Ok(())
 }
 
+/// Fails jobs whose worker died on every attempt, so they stop being retried.
+pub async fn fail_abandoned(pool: &PgPool) -> Result<u64, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let scans: Vec<Uuid> = sqlx::query_scalar!(
+        "update jobs set status = 'failed', last_error = 'worker stopped responding'
+         where status = 'running' and attempts >= $2
+           and locked_at < now() - make_interval(mins => $1::float8::int)
+         returning scan_id",
+        STALE_LOCK_MINUTES,
+        MAX_ATTEMPTS
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    sqlx::query!(
+        "update scans set status = 'failed', error = 'The scan stopped unexpectedly. Try again.', finished_at = now()
+         where id = any($1) and status = 'running'",
+        &scans
+    )
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(scans.len() as u64)
+}
+
 /// Deletes expired guest reports and sessions (docs/SPEC.md: guest reports live 24 hours).
 pub async fn delete_expired(pool: &PgPool) -> Result<u64, sqlx::Error> {
     let scans = sqlx::query!("delete from scans where expires_at < now()")
@@ -212,14 +240,16 @@ mod tests {
     use crate::{guests, scans};
 
     async fn enqueue(pool: &PgPool, host: &str) -> Uuid {
-        let g = guests::create(pool, host.as_bytes(), &format!("{host}/32")).await.unwrap();
+        let g = guests::create(pool, host.as_bytes(), &format!("{host}/32"))
+            .await
+            .unwrap();
         let s = scans::NewScan {
             guest_id: g.id,
             ip_prefix: &format!("{host}/32"),
             target_url: "https://site.example/",
             target_host: host,
             preset_id: "quick-check",
-            expires_at: chrono::Utc::now() + chrono::Duration::hours(24),
+            expires_at: time::OffsetDateTime::now_utc() + time::Duration::hours(24),
         };
         scans::create_guest_scan(pool, s).await.unwrap()
     }
@@ -240,9 +270,34 @@ mod tests {
     #[sqlx::test(migrator = "crate::MIGRATOR")]
     async fn cancelled_before_start_is_skipped(pool: PgPool) {
         let id = enqueue(&pool, "c.example").await;
-        sqlx::query!("update scans set status = 'cancelled' where id = $1", id).execute(&pool).await.unwrap();
+        sqlx::query!("update scans set status = 'cancelled' where id = $1", id)
+            .execute(&pool)
+            .await
+            .unwrap();
         assert!(claim(&pool, "w1").await.unwrap().is_none());
-        assert!(claim(&pool, "w1").await.unwrap().is_none(), "job must be closed, not retried");
+        assert!(
+            claim(&pool, "w1").await.unwrap().is_none(),
+            "job must be closed, not retried"
+        );
+    }
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    async fn a_scan_that_keeps_crashing_is_failed_not_retried_forever(pool: PgPool) {
+        let id = enqueue(&pool, "e.example").await;
+        for _ in 0..MAX_ATTEMPTS {
+            assert!(claim(&pool, "w").await.unwrap().is_some());
+            sqlx::query!("update jobs set locked_at = now() - interval '13 minutes'")
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        assert!(claim(&pool, "w").await.unwrap().is_none());
+        assert_eq!(fail_abandoned(&pool).await.unwrap(), 1);
+        let status = sqlx::query_scalar!("select status from scans where id = $1", id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(status, "failed");
     }
 
     #[sqlx::test(migrator = "crate::MIGRATOR")]
@@ -250,7 +305,10 @@ mod tests {
         let id = enqueue(&pool, "d.example").await;
         assert_eq!(claim(&pool, "dead").await.unwrap().unwrap().scan_id, id);
         assert!(claim(&pool, "w2").await.unwrap().is_none());
-        sqlx::query!("update jobs set locked_at = now() - interval '13 minutes'").execute(&pool).await.unwrap();
+        sqlx::query!("update jobs set locked_at = now() - interval '13 minutes'")
+            .execute(&pool)
+            .await
+            .unwrap();
         assert_eq!(claim(&pool, "w2").await.unwrap().unwrap().scan_id, id);
     }
 }

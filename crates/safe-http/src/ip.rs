@@ -85,7 +85,9 @@ fn v6_public(ip: Ipv6Addr) -> bool {
     if let Some(v4) = embedded_v4(ip) {
         return v4_public(v4);
     }
-    !V6_BLOCKED.iter().any(|&(net, p)| in_v6(ip, net, p))
+    // Only global unicast (2000::/3) is public; everything else, including
+    // unassigned space and ::ffff:0:0:0/96 (IPv4-translated), is refused.
+    in_v6(ip, v6([0x2000, 0, 0, 0, 0, 0, 0, 0]), 3) && !V6_BLOCKED.iter().any(|&(net, p)| in_v6(ip, net, p))
 }
 
 #[cfg(test)]
@@ -158,6 +160,9 @@ mod tests {
             "fec0::1",
             "ff02::1",
             "3fff::1",
+            "::ffff:0:7f00:1",
+            "4000::1",
+            "1::1",
         ] {
             assert!(!p(a), "{a} must be blocked");
         }

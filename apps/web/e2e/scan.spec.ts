@@ -71,7 +71,7 @@ test.describe("guest limits", () => {
     }
     // One session for all three: the cookie persisted, so the per-session limit is what refuses next.
     expect(sessions).toBe(1);
-    const cookie = (await context.cookies()).find((c) => c.name === "sealant_guest");
+    const cookie = (await context.cookies()).find((c) => c.name === "__Host-sealant_guest");
     expect(cookie).toMatchObject({ httpOnly: true, secure: true, sameSite: "Lax" });
 
     await startScan(page, CLEAN);

@@ -320,6 +320,13 @@ pub async fn connect_tcp(
 ) -> Result<(TcpStream, SocketAddr), Error> {
     let url = Url::parse(&format!("https://{host}:{port}/")).map_err(|_| Blocked::Invalid)?;
     policy.check_url(&url)?;
+    // Use only what was checked: the parsed host and port, never the raw arguments.
+    let (Some(host), Some(port)) = (url.host_str(), url.port_or_known_default()) else {
+        return Err(Blocked::Invalid.into());
+    };
+    if url.path() != "/" || url.query().is_some() || url.fragment().is_some() {
+        return Err(Blocked::Invalid.into()); // the host argument smuggled in a path
+    }
     let ips = match url.host() {
         Some(url::Host::Ipv4(ip)) => vec![ip.into()],
         Some(url::Host::Ipv6(ip)) => vec![ip.into()],

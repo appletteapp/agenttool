@@ -209,6 +209,7 @@ async fn the_raw_tcp_path_obeys_the_same_rules() {
         ("evil.example", 443),
         ("localhost", 443),
         ("example.com", 22),
+        ("example.com/#", 22),
     ] {
         assert!(
             matches!(c.connect_tcp(host, port).await, Err(Error::Blocked(_))),

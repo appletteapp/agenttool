@@ -37,6 +37,7 @@ pub struct AppState {
     pub app_origin: String,
     /// Address of the reverse proxy whose X-Forwarded-For we trust.
     pub trusted_proxy: Option<std::net::IpAddr>,
+    pub streams: scans::StreamLimits,
 }
 
 pub type AppStateRef = Arc<AppState>;
@@ -108,12 +109,14 @@ async fn main() -> anyhow::Result<()> {
     db::MIGRATOR.run(&pool).await.context("run migrations")?;
 
     let dns: Arc<dyn Dns> = Arc::new(HickoryDns::from_system()?);
+    let app_origin = env("APP_ORIGIN").context("APP_ORIGIN is required, e.g. http://127.0.0.1:5173")?;
     let state = AppState {
         pool,
         scanner_policy: lab_or(Client::builder(dns.clone()), dns.clone())?.build()?,
-        turnstile: turnstile::from_env(Client::builder(dns).build()?)?,
+        turnstile: turnstile::from_env(Client::builder(dns).build()?, &app_origin)?,
         turnstile_site_key: env("TURNSTILE_SITE_KEY").unwrap_or_default(),
-        app_origin: env("APP_ORIGIN").context("APP_ORIGIN is required, e.g. http://127.0.0.1:5173")?,
+        app_origin,
+        streams: scans::StreamLimits::default(),
         trusted_proxy: env("TRUSTED_PROXY")
             .map(|v| v.parse())
             .transpose()
@@ -140,7 +143,7 @@ async fn main() -> anyhow::Result<()> {
 /// In vuln-lab mode (debug builds with SEALANT_VULN_LAB) intake accepts lab hosts.
 fn lab_or(builder: safe_http::ClientBuilder, dns: Arc<dyn Dns>) -> anyhow::Result<safe_http::ClientBuilder> {
     #[cfg(feature = "vuln-lab")]
-    if std::env::var("SEALANT_VULN_LAB").is_ok() {
+    if std::env::var("SEALANT_VULN_LAB").as_deref() == Ok("1") {
         let base = std::env::var("VULN_LAB_BASE_PORT")
             .ok()
             .and_then(|v| v.parse().ok())

@@ -22,6 +22,7 @@ fn test_app(pool: PgPool) -> Router {
         .ip("site.example", "1.1.1.1".parse().unwrap())
         .ip("private.example", "10.0.0.5".parse().unwrap())
         .ip("optout.example", "1.1.1.2".parse().unwrap())
+        .ip("www.optout.example", "1.1.1.3".parse().unwrap())
         .record("optout.example", safe_http::RecordKind::Txt, "sealant-optout");
     let state = AppState {
         pool,
@@ -30,6 +31,7 @@ fn test_app(pool: PgPool) -> Router {
         turnstile_site_key: "1x00000000000000000000AA".into(),
         app_origin: ORIGIN.into(),
         trusted_proxy: None,
+        streams: crate::scans::StreamLimits::default(),
     };
     app(Arc::new(state))
 }
@@ -229,7 +231,7 @@ async fn writes_need_our_origin_and_a_session(pool: PgPool) {
 
     let r = scan(
         &app,
-        "sealant_guest=0000000000000000000000000000000000000000000000000000000000000000",
+        "__Host-sealant_guest=0000000000000000000000000000000000000000000000000000000000000000",
         "https://site.example",
         "198.51.100.3",
     )
@@ -332,6 +334,21 @@ async fn sse_streams_and_resumes_from_last_event_id(pool: PgPool) {
     let rest = String::from_utf8(to_bytes(res.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap();
     let rest_ids: Vec<&str> = rest.lines().filter_map(|l| l.strip_prefix("id: ")).collect();
     assert_eq!(rest_ids, [ids[2].to_string()]);
+}
+
+#[test]
+fn live_streams_are_capped_per_guest_and_released_on_drop() {
+    let limits = crate::scans::StreamLimits::default();
+    let g = uuid::Uuid::now_v7();
+    let a = limits.acquire_for_test(g).unwrap();
+    let _b = limits.acquire_for_test(g).unwrap();
+    assert!(limits.acquire_for_test(g).is_err(), "third stream for one guest");
+    assert!(
+        limits.acquire_for_test(uuid::Uuid::now_v7()).is_ok(),
+        "other guests unaffected"
+    );
+    drop(a);
+    assert!(limits.acquire_for_test(g).is_ok(), "slot released on drop");
 }
 
 #[sqlx::test(migrator = "db::MIGRATOR")]

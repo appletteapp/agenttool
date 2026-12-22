@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "update jobs set status = 'failed', last_error = 'worker stopped responding'\n         where status = 'running' and attempts >= $2\n           and locked_at < now() - make_interval(mins => $1::float8::int)\n         returning scan_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "scan_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "scan_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Float8",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "a64af9f1d894c2ce70f6131c6839a9d3051029c6abcf592b56016386974348ec"
+}

@@ -116,11 +116,6 @@ impl StaticDns {
             .push(value.to_owned());
         self
     }
-
-    fn knows(&self, name: &str) -> bool {
-        let k = key(name);
-        self.ips.contains_key(&k) || self.records.keys().any(|(n, _)| *n == k)
-    }
 }
 
 #[async_trait]
@@ -134,22 +129,25 @@ impl Dns for StaticDns {
     }
 }
 
-/// Static names answered locally (vuln-lab), everything else from `fallback`.
+/// Names in `zone` answered from `local` (vuln-lab), everything else from `fallback`.
 pub struct OverlayDns {
+    /// e.g. "vuln-lab.test": this name and everything under it is local.
+    pub zone: String,
     pub local: StaticDns,
     pub fallback: Arc<dyn Dns>,
 }
 
-fn is_under(name: &str, local: &StaticDns) -> bool {
-    let k = key(name);
-    // _dmarc.express.vuln-lab.test and similar belong to the overlay too.
-    local.knows(&k) || local.ips.keys().any(|h| k.ends_with(&format!(".{h}")))
+impl OverlayDns {
+    fn is_local(&self, name: &str) -> bool {
+        let (k, zone) = (key(name), key(&self.zone));
+        k == zone || k.ends_with(&format!(".{zone}"))
+    }
 }
 
 #[async_trait]
 impl Dns for OverlayDns {
     async fn ips(&self, host: &str) -> Result<Vec<IpAddr>, DnsError> {
-        if is_under(host, &self.local) {
+        if self.is_local(host) {
             self.local.ips(host).await
         } else {
             self.fallback.ips(host).await
@@ -157,7 +155,7 @@ impl Dns for OverlayDns {
     }
 
     async fn records(&self, name: &str, kind: RecordKind) -> Result<Vec<String>, DnsError> {
-        if is_under(name, &self.local) {
+        if self.is_local(name) {
             self.local.records(name, kind).await
         } else {
             self.fallback.records(name, kind).await

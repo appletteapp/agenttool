@@ -1,6 +1,14 @@
 //! Scan routes. Every read is scoped to the caller's guest session in SQL.
 
-use std::{convert::Infallible, net::SocketAddr, time::Duration};
+use std::{
+    collections::HashMap,
+    convert::Infallible,
+    net::SocketAddr,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use axum::{
     Json,
@@ -81,7 +89,7 @@ pub async fn create(
         target_url: url.as_str(),
         target_host: &host,
         preset_id: preset,
-        expires_at: chrono::Utc::now() + chrono::Duration::hours(db::guests::GUEST_HOURS),
+        expires_at: time::OffsetDateTime::now_utc() + time::Duration::hours(db::guests::GUEST_HOURS),
     };
     match db::scans::create_guest_scan(&s.pool, new).await {
         Ok(id) => Ok((StatusCode::CREATED, Json(json!({ "id": id })))),
@@ -121,6 +129,67 @@ pub async fn cancel(
 }
 
 const TERMINAL: [&str; 3] = ["done", "failed", "cancelled"];
+
+/// Each open stream polls Postgres, so streams are capped per guest and overall.
+pub const STREAMS_PER_GUEST: usize = 2;
+pub const STREAMS_TOTAL: usize = 200;
+
+pub struct StreamLimits {
+    total: Arc<Semaphore>,
+    per_guest: Arc<Mutex<HashMap<Uuid, usize>>>,
+}
+
+impl Default for StreamLimits {
+    fn default() -> Self {
+        Self {
+            total: Arc::new(Semaphore::new(STREAMS_TOTAL)),
+            per_guest: Arc::default(),
+        }
+    }
+}
+
+/// Holds a stream's slots; releases them when the stream is dropped.
+struct StreamSlot {
+    _total: OwnedSemaphorePermit,
+    per_guest: Arc<Mutex<HashMap<Uuid, usize>>>,
+    guest: Uuid,
+}
+
+impl Drop for StreamSlot {
+    fn drop(&mut self) {
+        if let Ok(mut m) = self.per_guest.lock()
+            && let Some(n) = m.get_mut(&self.guest)
+        {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                m.remove(&self.guest);
+            }
+        }
+    }
+}
+
+impl StreamLimits {
+    fn acquire(&self, guest: Uuid) -> Result<StreamSlot, ApiError> {
+        let busy = || ApiError::TooMany("Too many live views are open. Close a tab and try again.".into());
+        let total = self.total.clone().try_acquire_owned().map_err(|_| busy())?;
+        let mut m = self.per_guest.lock().map_err(|_| ApiError::Internal)?;
+        let n = m.entry(guest).or_insert(0);
+        if *n >= STREAMS_PER_GUEST {
+            return Err(busy());
+        }
+        *n += 1;
+        Ok(StreamSlot {
+            _total: total,
+            per_guest: self.per_guest.clone(),
+            guest,
+        })
+    }
+
+    #[cfg(test)]
+    pub fn acquire_for_test(&self, guest: Uuid) -> Result<impl Drop, ApiError> {
+        self.acquire(guest)
+    }
+}
 const STREAM_LIMIT: Duration = Duration::from_secs(11 * 60);
 
 /// Live progress over SSE, resuming after `Last-Event-ID`.
@@ -133,6 +202,7 @@ pub async fn events(
     db::scans::get_for_guest(&s.pool, id, guest.id)
         .await?
         .ok_or(ApiError::NotFound)?;
+    let slot = Arc::new(s.streams.acquire(guest.id)?);
     let after: i64 = headers
         .get("last-event-id")
         .and_then(|v| v.to_str().ok())
@@ -142,7 +212,9 @@ pub async fn events(
     let deadline = tokio::time::Instant::now() + STREAM_LIMIT;
     let polls = stream::unfold((after, false), move |(after, finished)| {
         let pool = pool.clone();
+        let _slot = slot.clone(); // released when the stream ends or the client leaves
         async move {
+            let _slot = _slot;
             if finished || tokio::time::Instant::now() > deadline {
                 return None;
             }

@@ -1,6 +1,15 @@
 {
 	admin off
 	auto_https off
+	# The site port is published on 127.0.0.1 only, so every connection comes
+	# from a front proxy on the host (TLS terminator or tunnel) through the
+	# Docker gateway. Take the client address from that proxy's
+	# X-Forwarded-For; the front proxy must set it. Revisit with the hosting
+	# decision (docs/OPEN_QUESTIONS.md).
+	servers {
+		trusted_proxies static 172.30.0.1/32
+		client_ip_headers X-Forwarded-For
+	}
 }
 
 :8080 {
@@ -25,7 +34,11 @@
 		request_body {
 			max_size 1MB
 		}
-		reverse_proxy api:8080
+		# The API trusts X-Forwarded-For from Caddy only and reads its last
+		# entry, so send exactly one: the client address resolved above.
+		reverse_proxy api:8080 {
+			header_up X-Forwarded-For {client_ip}
+		}
 	}
 	handle {
 		root * /srv

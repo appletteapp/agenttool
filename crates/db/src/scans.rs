@@ -1,8 +1,8 @@
 //! Scans as the API sees them. Every read is scoped to its owner in SQL.
 
-use chrono::{DateTime, Utc};
 use serde::Serialize;
 use sqlx::PgPool;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 /// Limits from docs/SPEC.md "Guest mode" and docs/THREAT_MODEL.md.
@@ -16,7 +16,7 @@ pub struct NewScan<'a> {
     pub target_url: &'a str,
     pub target_host: &'a str,
     pub preset_id: &'a str,
-    pub expires_at: DateTime<Utc>,
+    pub expires_at: OffsetDateTime,
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -44,10 +44,15 @@ pub enum CreateError {
 }
 
 /// Checks every quota and enqueues the scan in one transaction. Advisory locks
-/// on the IP prefix and the host make the counts race-free.
+/// on the guest, the IP prefix and the host make the counts race-free.
 pub async fn create_guest_scan(pool: &PgPool, s: NewScan<'_>) -> Result<Uuid, CreateError> {
     let mut tx = pool.begin().await?;
-    for key in [format!("ip:{}", s.ip_prefix), format!("host:{}", s.target_host)] {
+    // Fixed order (guest, ip, host) so concurrent intakes can't deadlock.
+    for key in [
+        format!("guest:{}", s.guest_id),
+        format!("ip:{}", s.ip_prefix),
+        format!("host:{}", s.target_host),
+    ] {
         sqlx::query!("select pg_advisory_xact_lock(hashtextextended($1, 0))", key)
             .execute(&mut *tx)
             .await?;
@@ -120,10 +125,14 @@ pub struct Scan {
     pub grade: Option<String>,
     pub summary: Option<String>,
     pub requests_made: i32,
-    pub created_at: DateTime<Utc>,
-    pub started_at: Option<DateTime<Utc>>,
-    pub finished_at: Option<DateTime<Utc>>,
-    pub expires_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub started_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub finished_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub expires_at: OffsetDateTime,
 }
 
 pub async fn get_for_guest(pool: &PgPool, id: Uuid, guest_id: Uuid) -> Result<Option<Scan>, sqlx::Error> {

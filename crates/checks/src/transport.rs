@@ -111,10 +111,10 @@ impl MixedContent {
         };
         let mut out = Vec::new();
         for page in ctx.pages.iter().filter(|p| p.url.scheme() == "https") {
-            let mut urls: Vec<&str> = re
+            let mut urls: Vec<String> = re
                 .captures_iter(&page.body)
                 .filter_map(|c| c.get(1))
-                .map(|m| m.as_str())
+                .map(|m| scanner_core::strip_query(m.as_str()).chars().take(200).collect())
                 .collect();
             urls.dedup();
             if urls.is_empty() {

@@ -168,6 +168,7 @@ pub fn scanner_client(
         )
     })?;
     let dns = std::sync::Arc::new(safe_http::OverlayDns {
+        zone: "vuln-lab.test".into(),
         local: dns(),
         fallback: fallback_dns,
     });

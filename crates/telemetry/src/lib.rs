@@ -74,7 +74,7 @@ where
         event.record(&mut f);
         let meta = event.metadata();
         let line = serde_json::json!({
-            "ts": chrono_like_now(),
+            "ts_ms": now_ms(),
             "level": meta.level().as_str(),
             "target": meta.target(),
             "fields": f.0,
@@ -83,7 +83,7 @@ where
     }
 }
 
-fn chrono_like_now() -> u128 {
+fn now_ms() -> u128 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())

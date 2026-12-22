@@ -11,7 +11,7 @@ pub fn configure(
     system_dns: Arc<dyn Dns>,
 ) -> anyhow::Result<(ClientBuilder, checks::Config, HashMap<u16, u16>)> {
     #[cfg(feature = "vuln-lab")]
-    if std::env::var("SEALANT_VULN_LAB").is_ok() {
+    if std::env::var("SEALANT_VULN_LAB").as_deref() == Ok("1") {
         let base = std::env::var("VULN_LAB_BASE_PORT")
             .ok()
             .and_then(|v| v.parse().ok())

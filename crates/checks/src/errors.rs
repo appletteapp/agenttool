@@ -46,13 +46,17 @@ impl VerboseErrors {
             else {
                 continue;
             };
-            let start = page.body[..m.start()].rfind('\n').map_or(0, |i| i + 1);
-            let excerpt: String = page.body[start..].lines().take(4).collect::<Vec<_>>().join("\n");
+            // Only the matched signature, capped: debug pages often print
+            // environment variables and settings further down.
+            let excerpt: String = m.as_str().trim().chars().take(200).collect();
             out.push(
                 Finding::new(self, format!("{name} shown to visitors"), page.url.to_string())
                     .cwe(209)
                     .owasp(A05_MISCONFIG)
-                    .evidence(format!("GET {} returned {}:\n{excerpt}", page.url, page.status))
+                    .evidence(format!(
+                        "GET {} returned {}:\n{excerpt}\n[Rest hidden. Verify ownership to see it.]",
+                        page.url, page.status
+                    ))
                     .impact("Error details show file paths, library versions and code structure that help attackers plan.")
                     .fix("Turn off debug mode in production and return a plain error page. Log the details on the server instead."),
             );

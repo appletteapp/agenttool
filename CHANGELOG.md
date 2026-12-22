@@ -22,6 +22,19 @@
 - The worker gets an `outbound` network in Compose until the M2 egress proxy. Caddy has a fixed address, and the API trusts only its X-Forwarded-For. The Caddy CSP allows Turnstile.
 - CI runs Postgres as a service, checks that `.sqlx/` is current, and runs clippy with and without the lab features.
 
+### Security (from the M1 review)
+- Verbose-error evidence keeps only the matched signature, up to 200 characters. Debug pages often print environment variables further down.
+- A scan whose home page redirects to a different host stops and asks you to scan that host directly. Opt-outs and per-host limits can't be dodged through a redirect. An opt-out TXT on a parent domain covers its subdomains.
+- Jobs whose worker died are retried at most 3 times, then failed.
+- Advisory locks now include the guest, in a fixed order, so one guest can't race past the daily limit from two addresses.
+- Live streams are capped at 2 per guest and 200 overall.
+- The API reads only the literal last X-Forwarded-For entry. Caddy trusts only the host-side front proxy and forwards exactly one resolved client address.
+- `connect_tcp` uses only the parsed and checked host and port.
+- IPv6 counts as public only inside 2000::/3.
+- Finding titles and locations are capped at 512 bytes. Query strings are dropped from page URLs in locations and in mixed-content evidence.
+- The guest cookie is `__Host-sealant_guest`. Turnstile checks the hostname with real keys. Lab mode needs `SEALANT_VULN_LAB=1` exactly. The guest session's internal ID is never sent to the browser.
+- `chrono` was replaced by `time`, because of RUSTSEC-2026-0543 (chrono unmaintained). cargo-deny allows unpublished internal path dependencies.
+
 ### Not done in M1
 - Legacy TLS 1.0/1.1 detection (needs OpenSSL), plus GraphQL, Swagger, admin panels, subdomain takeover and CVE fingerprints. These are listed in docs/OPEN_QUESTIONS.md.
 - Generated OpenAPI types. The frontend types are hand-written for now.

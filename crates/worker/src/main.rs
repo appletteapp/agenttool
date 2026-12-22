@@ -55,8 +55,8 @@ async fn scan(state: &State, claimed: &q::Claimed, progress: &DbProgress) -> Res
     let preset = Preset::load(&claimed.preset_id).map_err(|e| e.to_string())?;
     let target = normalise_url(&claimed.target_url).map_err(|e| e.to_string())?;
     progress.emit(Event::stage("recon", "started", None)).await;
-    let host = target.host_str().unwrap_or_default();
-    if scanner_core::opted_out(state.client.dns().as_ref(), host).await {
+    let host = target.host_str().unwrap_or_default().to_owned();
+    if scanner_core::opted_out(state.client.dns().as_ref(), &host).await {
         return Err("This site has opted out of Sealant scans.".into());
     }
     // Unverified domains always get Gentle, whatever the preset says.
@@ -69,6 +69,14 @@ async fn scan(state: &State, claimed: &q::Claimed, progress: &DbProgress) -> Res
     let ctx = scanner_core::recon(target, http, claimed.verified, &preset, &state.http_port_for)
         .await
         .map_err(|e| e.to_string())?;
+    // Limits and opt-outs are per host: a redirect must not carry the scan to
+    // a different site. Scan that site directly instead.
+    let final_host = ctx.home.url.host_str().unwrap_or_default();
+    if !scanner_core::same_site(&host, final_host) {
+        return Err(format!(
+            "This address redirects to {final_host}. Scan {final_host} directly."
+        ));
+    }
     progress
         .emit(Event::stage(
             "recon",
@@ -199,6 +207,9 @@ async fn main() -> anyhow::Result<()> {
         tokio::select! {
             () = &mut shutdown => break,
             _ = cleanup.tick() => {
+                if let Err(e) = q::fail_abandoned(&state.pool).await {
+                    tracing::warn!(error = %e, "could not fail abandoned jobs");
+                }
                 match q::delete_expired(&state.pool).await {
                     Ok(n) if n > 0 => tracing::info!(deleted = n, "expired reports deleted"),
                     Ok(_) => {}

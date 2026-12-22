@@ -99,6 +99,32 @@ pub enum Status {
 }
 
 pub const EVIDENCE_CAP: usize = 8 * 1024;
+/// Cap for titles and locations, which come partly from scanned pages.
+pub const FIELD_CAP: usize = 512;
+
+fn cap(mut s: String, max: usize) -> String {
+    if s.len() > max {
+        let mut cut = max - 3;
+        while !s.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        s.truncate(cut);
+        s.push_str("...");
+    }
+    s
+}
+
+/// Query strings can carry tokens: page URLs keep only scheme, host and path.
+pub fn strip_query(url: &str) -> String {
+    match url.split_once(['?', '#']) {
+        Some((head, _)) if url.contains("://") => head.to_owned(),
+        _ => url.to_owned(),
+    }
+}
+
+fn clean_location(location: String) -> String {
+    cap(strip_query(&location), FIELD_CAP)
+}
 
 /// One issue. Evidence is already redacted when it gets here; a found secret
 /// is only ever held as `secret_fingerprint`.
@@ -125,12 +151,13 @@ impl Finding {
     /// A finding for `check` at `location`, with the check's default severity,
     /// `confirmed` confidence and a dedupe key of check id + location.
     pub fn new(check: &dyn Check, title: impl Into<String>, location: impl Into<String>) -> Self {
-        let location = location.into();
+        let location = clean_location(location.into());
+        let title = cap(title.into(), FIELD_CAP);
         let dedupe_key = hex::encode(&Sha256::digest(format!("{}\n{location}", check.id()))[..16]);
         Self {
             check_id: check.id().to_owned(),
             family: check.family(),
-            title: title.into(),
+            title,
             severity: check.default_severity(),
             confidence: Confidence::Confirmed,
             cwe: None,
@@ -242,6 +269,17 @@ mod tests {
         let f = Finding::new(&Dummy, "t", "/").evidence("é".repeat(5000));
         assert!(f.evidence.len() <= EVIDENCE_CAP);
         assert!(f.evidence.ends_with("..."));
+    }
+
+    #[test]
+    fn titles_and_locations_are_capped_and_queries_dropped() {
+        let f = Finding::new(&Dummy, "t".repeat(2000), "https://a.example/p?token=secret#x");
+        assert!(f.title.len() <= FIELD_CAP);
+        assert_eq!(f.location, "https://a.example/p");
+        assert_eq!(
+            Finding::new(&Dummy, "t", "_dmarc.a.example").location,
+            "_dmarc.a.example"
+        );
     }
 
     #[test]
