@@ -10,10 +10,12 @@ workspace = true
 
 [dependencies]
 async-trait = "0.1.92"
+js-analysis = { version = "0.1.0", path = "../js-analysis" }
 regex = "1.13.2"
 rustls = "0.23"
 safe-http = { version = "0.1.0", path = "../safe-http" }
 scanner-core = { version = "0.1.0", path = "../scanner-core" }
+serde_json = "1.0.157"
 time = "0.3.55"
 tokio = { version = "1.55.0", features = ["net", "time"] }
 tokio-rustls = "0.26.6"
@@ -24,3 +26,4 @@ x509-parser = "0.18.1"
 safe-http = { path = "../safe-http", features = ["vuln-lab"] }
 tokio = { version = "1.55.0", features = ["macros", "rt-multi-thread"] }
 vuln-lab = { path = "../../fixtures/vuln-lab" }
+browser = { path = "../browser" }

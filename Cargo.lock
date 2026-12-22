@@ -363,10 +363,13 @@ name = "checks"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "browser",
+ "js-analysis",
  "regex",
  "rustls",
  "safe-http",
  "scanner-core",
+ "serde_json",
  "time",
  "tokio",
  "tokio-rustls",
@@ -2473,14 +2476,18 @@ name = "scanner-core"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "browser",
  "hex",
+ "js-analysis",
  "regex",
  "safe-http",
  "serde",
+ "serde_json",
  "sha2",
  "thiserror",
  "tokio",
  "toml",
+ "tracing",
 ]
 
 [[package]]

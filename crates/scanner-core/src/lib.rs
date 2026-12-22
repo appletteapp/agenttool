@@ -1,6 +1,7 @@
 //! Check trait, scan context, findings model, scheduler and scoring.
 //! See docs/SPEC.md "Scan pipeline".
 
+mod client;
 mod context;
 mod finding;
 mod pipeline;
@@ -43,6 +44,10 @@ pub fn same_site(a: &str, b: &str) -> bool {
     strip(a) == strip(b)
 }
 
+pub use client::{
+    ClientSide, FirebaseConfig, FoundJwt, FoundSecret, Script, SourceMapFile, Stack, StackItem,
+    SupabaseConfig, client_side,
+};
 pub use context::{Http, Intensity, ScanContext};
 pub use finding::{
     Check, CheckError, Confidence, Family, Finding, Mode, Needs, Severity, Status, strip_query,

@@ -22,6 +22,7 @@ pub fn configure(
             b,
             checks::Config {
                 extra_roots_pem: Some(ca),
+                osv_url: vuln_lab::osv_url(base),
             },
             ports,
         ));

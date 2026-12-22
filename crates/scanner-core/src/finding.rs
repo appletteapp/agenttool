@@ -207,6 +207,20 @@ impl Finding {
         self
     }
 
+    /// Also key on `extra` (a secret's fingerprint, a parameter name), for
+    /// checks that can report several issues at one location.
+    pub fn dedupe_on(mut self, extra: &str) -> Self {
+        self.dedupe_key =
+            hex::encode(&Sha256::digest(format!("{}\n{}\n{extra}", self.check_id, self.location))[..16]);
+        self
+    }
+
+    /// Records a found secret as its SHA-256 and mask only (CLAUDE.md).
+    pub fn secret(mut self, value: &str) -> Self {
+        self.secret_fingerprint = Some(js_analysis::fingerprint(value));
+        self
+    }
+
     pub fn impact(mut self, text: impl Into<String>) -> Self {
         self.impact = text.into();
         self

@@ -2,8 +2,12 @@
 //! For tests only. Start in-process with `Lab::start(None)` (ephemeral ports)
 //! or run the binary (`cargo run -p vuln-lab`, ports from VULN_LAB_BASE_PORT).
 
+pub mod chatbot;
 pub mod express_api;
 mod fake;
+pub mod firebase_app;
+pub mod next_app;
+pub mod osv;
 mod tls;
 pub mod vite_supabase;
 
@@ -29,6 +33,11 @@ pub enum Twin {
 pub enum App {
     ExpressApi,
     ViteSupabase,
+    NextJs,
+    Firebase,
+    Chatbot,
+    /// The fake OSV.dev API. Not a scan target; one instance, listed as Clean.
+    Osv,
 }
 
 #[derive(Debug, Clone)]
@@ -78,6 +87,19 @@ const LAYOUT: &[(App, Twin, &str, u16, Option<u16>)] = &[
         3,
         None,
     ),
+    (App::NextJs, Twin::Vulnerable, "next.vuln-lab.test", 4, None),
+    (App::NextJs, Twin::Clean, "next-clean.vuln-lab.test", 5, None),
+    (App::Firebase, Twin::Vulnerable, "firebase.vuln-lab.test", 6, None),
+    (
+        App::Firebase,
+        Twin::Clean,
+        "firebase-clean.vuln-lab.test",
+        7,
+        None,
+    ),
+    (App::Chatbot, Twin::Vulnerable, "chat.vuln-lab.test", 8, None),
+    (App::Chatbot, Twin::Clean, "chat-clean.vuln-lab.test", 9, None),
+    (App::Osv, Twin::Clean, "osv.vuln-lab.test", 12, None),
 ];
 
 /// A host that opts out of scanning with DNS TXT `sealant-optout`.
@@ -146,6 +168,15 @@ pub fn http_port_map(fixtures: &[Fixture]) -> HashMap<u16, u16> {
         .iter()
         .filter_map(|f| Some((f.https_port?, f.http_port)))
         .collect()
+}
+
+/// Base URL of the fake OSV.dev API for a lab at `base`.
+pub fn osv_url(base: u16) -> String {
+    layout(base)
+        .into_iter()
+        .find(|f| f.app == App::Osv)
+        .map(|f| f.http_url().trim_end_matches('/').to_owned())
+        .unwrap_or_default()
 }
 
 /// Where the lab binary writes its CA certificate.
@@ -247,6 +278,14 @@ impl Lab {
         targets(&self.fixtures)
     }
 
+    /// Base URL of the fake OSV.dev API.
+    pub fn osv_url(&self) -> String {
+        self.get(App::Osv, Twin::Clean)
+            .http_url()
+            .trim_end_matches('/')
+            .to_owned()
+    }
+
     pub fn http_port_map(&self) -> HashMap<u16, u16> {
         http_port_map(&self.fixtures)
     }
@@ -267,5 +306,9 @@ fn router(fx: &Fixture, scheme: Scheme) -> Router {
     match fx.app {
         App::ExpressApi => express_api::router(fx.twin, scheme),
         App::ViteSupabase => vite_supabase::router(fx.twin, fx.http_url().trim_end_matches('/')),
+        App::NextJs => next_app::router(fx.twin),
+        App::Firebase => firebase_app::router(fx.twin),
+        App::Chatbot => chatbot::router(fx.twin),
+        App::Osv => osv::router(),
     }
 }

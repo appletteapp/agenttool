@@ -1,0 +1,115 @@
+# Stack fingerprints (docs/PRESETS.md "Stack packs"). Data, so markers can be
+# updated as platforms change (docs/OPEN_QUESTIONS.md risks). Each rule names
+# one stack item and the signals that show it; any one signal is enough.
+#   header = ["name", "substring"]   response header on the home page, case-insensitive
+#   html   = regex over fetched or rendered HTML
+#   script = regex over delivered JavaScript
+#   host   = suffix of the target host or of any host the page requested
+# Backend detections from extracted config (Supabase, Firebase) are added in code.
+# Every rule here is exercised by a vuln-lab fixture or a unit test.
+
+[[rules]]
+kind = "framework"
+name = "Next.js"
+header = ["x-powered-by", "next.js"]
+html = '''/_next/static/|<script id="__NEXT_DATA__"'''
+
+[[rules]]
+kind = "framework"
+name = "Vite"
+html = '''<script type="module"[^>]*src="/assets/index-[\w-]+\.js"'''
+
+[[rules]]
+kind = "framework"
+name = "Nuxt"
+html = '''/_nuxt/|window\.__NUXT__'''
+
+[[rules]]
+kind = "framework"
+name = "SvelteKit"
+html = '''/_app/immutable/|data-sveltekit-'''
+
+[[rules]]
+kind = "framework"
+name = "Astro"
+html = '''<astro-island|/_astro/'''
+
+[[rules]]
+kind = "framework"
+name = "Angular"
+html = '''ng-version="'''
+
+[[rules]]
+kind = "backend"
+name = "Express"
+header = ["x-powered-by", "express"]
+
+[[rules]]
+kind = "backend"
+name = "FastAPI"
+# uvicorn is the usual FastAPI server; Starlette apps share it.
+header = ["server", "uvicorn"]
+
+[[rules]]
+kind = "backend"
+name = "Flask"
+header = ["server", "werkzeug"]
+
+[[rules]]
+kind = "backend"
+name = "Django"
+header = ["set-cookie", "csrftoken="]
+
+[[rules]]
+kind = "backend"
+name = "Laravel"
+header = ["set-cookie", "laravel_session="]
+
+[[rules]]
+kind = "backend"
+name = "Rails"
+header = ["set-cookie", "_session_id="]
+
+[[rules]]
+kind = "host"
+name = "Vercel"
+header = ["x-vercel-id", ""]
+host = ".vercel.app"
+
+[[rules]]
+kind = "host"
+name = "Netlify"
+header = ["x-nf-request-id", ""]
+host = ".netlify.app"
+
+[[rules]]
+kind = "host"
+name = "Cloudflare"
+header = ["cf-ray", ""]
+
+[[rules]]
+kind = "builder"
+name = "Lovable"
+# Lovable's index.html template sets this author meta tag; hosted apps live on lovable.app.
+html = '''<meta name="author" content="Lovable"'''
+host = ".lovable.app"
+
+[[rules]]
+kind = "builder"
+name = "v0"
+host = ".v0.dev"
+
+[[rules]]
+kind = "builder"
+name = "Bolt"
+host = ".bolt.host"
+
+[[rules]]
+kind = "builder"
+name = "Replit"
+host = ".replit.app"
+
+[[rules]]
+kind = "builder"
+name = "Base44"
+host = ".base44.app"

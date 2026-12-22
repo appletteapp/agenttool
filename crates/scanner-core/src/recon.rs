@@ -160,6 +160,7 @@ pub async fn recon(
         robots,
         sitemap,
         security_txt,
+        client: crate::ClientSide::default(),
     })
 }
 

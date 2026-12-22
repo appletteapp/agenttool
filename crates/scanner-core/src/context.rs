@@ -101,6 +101,11 @@ impl Http {
         self.client.dns()
     }
 
+    /// The pacer, for traffic that doesn't go through `send` (the browser).
+    pub fn pace(&self) -> Arc<dyn Pace> {
+        self.pacer.clone()
+    }
+
     pub fn requests_made(&self) -> usize {
         self.pacer.sent.lock().map(|v| v.len()).unwrap_or(0)
     }
@@ -126,6 +131,8 @@ pub struct ScanContext {
     pub security_txt: Option<Page>,
     /// Plain-HTTP address to test for an HTTPS redirect, when the target is https.
     pub plain_http: Option<Url>,
+    /// Filled in by `client_side` (stages 3 and 4).
+    pub client: crate::ClientSide,
 }
 
 impl ScanContext {

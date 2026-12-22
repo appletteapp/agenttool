@@ -253,6 +253,7 @@ mod tests {
             depth: 1,
             intensity: Intensity::Gentle,
             max_requests: 10,
+            render: false,
             ai_tasks: vec![],
             min_plan: "guest".into(),
         }

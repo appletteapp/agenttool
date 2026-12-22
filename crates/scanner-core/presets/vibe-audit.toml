@@ -1,0 +1,13 @@
+id = "vibe-audit"
+name = "Vibe-coded app audit"
+# docs/PRESETS.md. Active checks arrive in M5; until then, and always for
+# unverified domains, it runs every passive check with a full render.
+families = ["secrets", "backend", "auth", "llm", "web", "infra"]
+max_mode = "active_safe"   # forced to passive when the domain isn't verified
+pages = 25
+depth = 3
+intensity = "standard"     # the worker forces Gentle when unverified
+max_requests = 300          # about 150 s at Gentle
+render = true
+ai_tasks = ["triage", "explain", "fix_prompts", "summary"]
+min_plan = "free"

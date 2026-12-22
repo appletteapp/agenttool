@@ -30,12 +30,14 @@ async fn quick_check(lab: &Lab, twin: Twin) -> (Outcome, Http, Duration) {
     let target = safe_http::normalise_url(&lab.get(App::ExpressApi, twin).url()).unwrap();
     let checks = checks::all(&checks::Config {
         extra_roots_pem: Some(lab.certs.ca_pem.clone()),
+        osv_url: lab.osv_url(),
     });
 
     let started = Instant::now();
-    let ctx = recon(target, http.clone(), false, &preset, &lab.http_port_map())
+    let mut ctx = recon(target, http.clone(), false, &preset, &lab.http_port_map())
         .await
         .unwrap();
+    scanner_core::client_side(&mut ctx, None, &preset, &Quiet).await;
     let outcome = run(&ctx, &checks, &preset, &Quiet).await;
     (outcome, http, started.elapsed())
 }
