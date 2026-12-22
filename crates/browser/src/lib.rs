@@ -91,10 +91,13 @@ async fn discover_ws(http_url: &str) -> Result<String, Error> {
     let u = Url::parse(http_url).map_err(|_| bad("invalid Chromium address"))?;
     let host = u.host_str().ok_or_else(|| bad("invalid Chromium address"))?;
     let port = u.port().unwrap_or(9222);
-    let mut s = tokio::time::timeout(Duration::from_secs(5), tokio::net::TcpStream::connect((host, port)))
-        .await
-        .map_err(|_| bad("Chromium didn't answer"))?
-        .map_err(|_| bad("can't reach Chromium"))?;
+    let mut s = tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::net::TcpStream::connect((host, port)),
+    )
+    .await
+    .map_err(|_| bad("Chromium didn't answer"))?
+    .map_err(|_| bad("can't reach Chromium"))?;
     s.write_all(b"GET /json/version HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
         .await
         .map_err(|_| bad("can't reach Chromium"))?;
@@ -102,11 +105,16 @@ async fn discover_ws(http_url: &str) -> Result<String, Error> {
     let _ = tokio::time::timeout(Duration::from_secs(5), s.take(64 * 1024).read_to_end(&mut buf)).await;
     let text = String::from_utf8_lossy(&buf);
     let body = text.split_once("\r\n\r\n").map_or("", |(_, b)| b);
-    let v: serde_json::Value = serde_json::from_str(body).map_err(|_| bad("unexpected /json/version answer"))?;
-    let ws = v["webSocketDebuggerUrl"].as_str().ok_or_else(|| bad("no webSocketDebuggerUrl"))?;
+    let v: serde_json::Value =
+        serde_json::from_str(body).map_err(|_| bad("unexpected /json/version answer"))?;
+    let ws = v["webSocketDebuggerUrl"]
+        .as_str()
+        .ok_or_else(|| bad("no webSocketDebuggerUrl"))?;
     let mut ws = Url::parse(ws).map_err(|_| bad("bad webSocketDebuggerUrl"))?;
-    ws.set_host(Some(host)).map_err(|_| bad("bad webSocketDebuggerUrl"))?;
-    ws.set_port(Some(port)).map_err(|()| bad("bad webSocketDebuggerUrl"))?;
+    ws.set_host(Some(host))
+        .map_err(|_| bad("bad webSocketDebuggerUrl"))?;
+    ws.set_port(Some(port))
+        .map_err(|()| bad("bad webSocketDebuggerUrl"))?;
     Ok(ws.to_string())
 }
 
@@ -564,7 +572,9 @@ mod tests {
             let res = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len());
             s.write_all(res.as_bytes()).await.unwrap();
         });
-        let ws = super::discover_ws(&format!("http://127.0.0.1:{port}")).await.unwrap();
+        let ws = super::discover_ws(&format!("http://127.0.0.1:{port}"))
+            .await
+            .unwrap();
         assert_eq!(ws, format!("ws://127.0.0.1:{port}/devtools/browser/abc"));
     }
 }

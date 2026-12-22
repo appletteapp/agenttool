@@ -39,7 +39,11 @@ The wedge is the fix prompt: other scanners tell a builder what’s wrong, Seala
 Added by Claude Code. Ideas and gaps that belong to a later milestone.
 
 - [ ] Legacy TLS 1.0/1.1 detection (catalog E). rustls can't serve or speak TLS 1.0, so it needs OpenSSL in the worker and the fixture. Deferred from M1.
-- [ ] Remaining passive checks in families E and F: GraphQL introspection, public Swagger/OpenAPI docs, exposed admin panels, subdomain takeover, framework CVE fingerprints, outdated JS libraries. They need bundle parsing or stack fingerprints, so they land with M2.
+- [ ] Remaining passive checks in families E and F: GraphQL introspection, public Swagger/OpenAPI docs, exposed admin panels, subdomain takeover. (Framework CVE fingerprints and outdated JS libraries shipped in M2 as `infra.vulnerable_libraries`.)
+- [ ] DOM XSS sinks in bundles (catalog E). Every React bundle contains `innerHTML`, so this needs taint tracking to stay under the 5% false-positive bar. Planned with reflected XSS in M5.
+- [ ] A Chromium seccomp profile, derived and tested on a Docker host (M2 left Docker's default in place).
+- [ ] Feed router paths found in bundles back into the rendered crawl.
+- [ ] Google API keys are treated as public (Firebase, Maps). An unrestricted key can still be abused; an active, verified-only check could test its restrictions.
 - [ ] OWASP Top 10 references use the 2021 edition. Switch to 2025 once its category list is confirmed from owasp.org.
 - [ ] utoipa-generated OpenAPI and openapi-typescript types. M1 uses a hand-written `apps/web/src/lib/api.ts`.
 - [ ] Guest "Save this report" opens sign-up once accounts exist (M3). Until then the report shows when it will be deleted.

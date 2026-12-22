@@ -106,10 +106,22 @@ No scanner finds everything, so coverage is measured, not promised. `fixtures/vu
 
 ## Implemented checks
 
-Added by Claude Code as checks ship. One row per registered check: the catalog row it covers, and the vuln-lab fixture that makes it fire and the clean twin that keeps it quiet. Tested end to end in `crates/checks/tests/lab.rs`.
+Added by Claude Code as checks ship. One row per registered check: the catalog row it covers, and the vuln-lab fixture that makes it fire and the clean twin that keeps it quiet. Tested end to end in `crates/checks/tests/lab.rs` (M1) and `crates/checks/tests/client_lab.rs` (M2, with a real Chromium).
 
 | Check id | Catalog row | Mode | Severity | Fires on | Quiet on |
 | --- | --- | --- | --- | --- | --- |
+| `secrets.supabase_service_role` | A: Supabase `service_role` key in the client (JWT `role` claim decoded) | Passive | Critical | vite (vulnerable): bundle and source map | vite-clean: anon key only |
+| `secrets.client_secrets` | A: Secret keys in HTML and JS bundles. 198 rules for 122 providers, ported from gitleaks (`crates/js-analysis/rules/`) | Passive | Critical | vite: OpenAI; next: Stripe; firebase: service account; chat: Anthropic | every clean twin |
+| `secrets.browser_llm_calls` | A: Browser calls straight to an LLM API (`dangerouslyAllowBrowser`, LLM hosts in code or requests) | Passive | Critical | vite: `dangerouslyAllowBrowser: true`; chat: `api.anthropic.com` | vite-clean, chat-clean: own `/api/chat` |
+| `secrets.public_env_prefix` | A: Secret-looking values behind `VITE_`, `NEXT_PUBLIC_`, `EXPO_PUBLIC_`, `REACT_APP_` (not repeated when a provider rule matched) | Passive | High | vite: `VITE_ADMIN_API_SECRET` | vite-clean: anon key; next-clean: publishable key |
+| `secrets.source_maps` | A: Public source maps (high when the original source holds secrets) | Passive | Medium, high | vite (vulnerable): `index-4f2a.js.map` | vite-clean: no map |
+| `secrets.storage_tokens` | A: Auth tokens in localStorage or sessionStorage (rendered scans) | Passive | Medium | vite (vulnerable): `sb-…-auth-token` | vite-clean: only `theme` |
+| `secrets.tokens_in_urls` | A: Tokens or personal data in URLs (links and rendered requests) | Passive | Medium | vite (vulnerable): `?access_token=`, `?email=` | vite-clean |
+| `backend.supabase_detected` | B: Supabase detected; project URL and anon key extracted | Passive | Info | vite, vite-clean | express |
+| `backend.supabase_auth_settings` | B: `/auth/v1/settings`: sign-up open with email confirmation off | Passive | Medium | vite (vulnerable): `mailer_autoconfirm: true` | vite-clean |
+| `backend.firebase_detected` | B: Firebase config extracted (web API key is public by design) | Passive | Info | firebase, firebase-clean | express |
+| `llm.vector_db_credentials` | D: Vector database keys in the bundle (Pinecone, Qdrant, Chroma, Weaviate) | Passive | High | chat (vulnerable): `PINECONE_API_KEY` | chat-clean |
+| `infra.vulnerable_libraries` | F: Known framework flaws and outdated JS libraries, versions from bundles checked against OSV.dev | Passive | Per advisory | next (vulnerable): 14.1.0, CVE-2025-29927 | next-clean: 14.2.25 |
 | `secrets.exposed_files` | A: Exposed files (`.env*`, `.git`, `.DS_Store`, compose, SQL dumps, zip backups, `.vscode`, logs) | Passive, 512-byte signature | Critical to low | express (vulnerable): `/.env`, `/.git/HEAD`, `/.git/config`, `/.DS_Store` | express-clean |
 | `auth.session_cookie_flags` | C: Session cookies missing Secure, HttpOnly or SameSite | Passive | Medium | express (vulnerable): `connect.sid` without flags | express-clean |
 | `web.https_redirect` | E: HTTPS redirect | Passive | Medium | express (vulnerable): plain HTTP served | express-clean: 308 to https |
@@ -130,3 +142,7 @@ Added by Claude Code as checks ship. One row per registered check: the catalog r
 | `infra.privacy_policy` | F: privacy policy present | Passive | Info | express (vulnerable) | express-clean: links `/privacy` |
 
 DNS and email checks run only on a zone apex or a host with MX records. On hosted subdomains such as `*.lovable.app` those records belong to the platform.
+
+Values that are public by design never count as secrets: Supabase JWTs whose role is `anon`, publishable keys (`pk_*`), Google and Firebase browser API keys, and names containing `PUBLISHABLE`, `ANON`, `SITE_KEY`, `MEASUREMENT_ID`, `PUBLIC_KEY`, `DSN` or `CLIENT_ID`. Each secret value is reported once, by the most specific check.
+
+Stack fingerprints live in `crates/scanner-core/fingerprints.toml`. The stack test identifies five fixture apps: Express (Generic pack), Vite + Lovable + Supabase, Next.js on Vercel, Firebase, and FastAPI.

@@ -147,6 +147,11 @@ const ReportView = observer(
                 <span data-testid="score">{scan.score}</span>/100 ship-readiness
               </p>
               <p className="max-w-[70ch]">{scan.summary}</p>
+              {scan.stack && scan.stack.items.length > 0 ? (
+                <p className="mt-1 text-sm" data-testid="stack">
+                  Built with {scan.stack.items.map((i) => i.name).join(", ")} · checked with the {scan.stack.pack} pack
+                </p>
+              ) : null}
               <p className="mt-1 text-sm text-muted">
                 {scan.requests_made} requests · guest report, deleted {new Date(scan.expires_at).toLocaleString()}
               </p>

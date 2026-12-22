@@ -1,5 +1,25 @@
 # Changelog
 
+## M2. Deep client analysis (unreleased)
+
+### Added
+- Egress proxy (`safe_http::proxy`, `egress` binary). Chromium can reach the internet only through it. Every CONNECT and plain-HTTP request goes through `connect_tcp`, so Chromium gets safe-http's rules: allowed ports, our own DNS, private ranges refused, and the address checked is the address connected to. Refusals are logged.
+- `browser` crate (chromiumoxide 0.9). Each scan gets a fresh browser context, and every request goes through the proxy, loopback included. CDP `Fetch.requestPaused` holds each request until the scan's pacer allows it, so browser traffic shares the Gentle rate and the request budget. It crawls same-origin pages breadth-first and records requests, script bodies, storage key names (values never leave the browser), cookie names, console errors and WebSockets.
+- `js-analysis` crate. oxc parses scripts into string literals with their property or variable names, plus `dangerouslyAllowBrowser` (including the minified `!0`), and falls back to text patterns when parsing fails. It also decodes JWTs, parses source maps, finds endpoints and router paths, and reads version banners.
+- 198 secret rules for 122 providers. 196 are ported by script from gitleaks (MIT, commit pinned in the file header); Resend and Google service accounts are our own. An aho-corasick keyword prefilter, lazily compiled regexes and an entropy floor.
+- Stack fingerprints as data (`crates/scanner-core/fingerprints.toml`) and stack packs. The detected stack is stored on the scan and shown in the report.
+- 12 passive checks: `secrets.client_secrets`, `secrets.supabase_service_role`, `secrets.public_env_prefix`, `secrets.source_maps`, `secrets.storage_tokens`, `secrets.tokens_in_urls`, `secrets.browser_llm_calls`, `llm.vector_db_credentials`, `backend.supabase_detected`, `backend.supabase_auth_settings`, `backend.firebase_detected`, and `infra.vulnerable_libraries` (OSV.dev).
+- `vibe-audit` preset: render on, 25 pages, depth 3, passive until M5. Quick check stays on static script fetches.
+- vuln-lab: Next.js on Vercel, Firebase and FastAPI chatbot apps, each with a clean twin, plus a fake OSV.dev. The Vite + Supabase app gains a Lovable marker, a stored token, tokens in URLs, open sign-up, and a page that tries cloud metadata.
+- Migration `0002_stack.sql`. The report shows "Built with … · checked with the … pack", and the live view has a Scripts stage.
+- Compose: an `egress` service on `scan` + `outbound`, and Chromium on `scan` only, with proxy flags. `deploy/egress-firewall.nft` drops private ranges from the outbound bridge.
+- A warn log for any check that runs longer than 5 seconds.
+
+### Security
+- Public-by-design values (anon JWTs, `pk_*`, Google browser keys, names such as `PUBLISHABLE`) never count as secrets. Each secret value is reported once, by the most specific check. Findings carry only `sha256:<hex> <first4>…<last4>`. Tests assert that no secret or JWT reaches titles, locations or evidence.
+- Each Chromium launch gets its own profile directory, removed on drop. chromiumoxide's default shared directory made two browsers collide.
+- A remote Chromium's DevTools address is looked up by our own code, so chromiumoxide's built-in HTTP client is never used.
+
 ## M1. Paste a URL, get a passive report (unreleased)
 
 ### Added

@@ -14,10 +14,17 @@ export interface Scan {
   grade: string | null;
   summary: string | null;
   requests_made: number;
+  /** Detected stack and stack pack (docs/PRESETS.md), once the scan is done. */
+  stack: Stack | null;
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
   expires_at: string;
+}
+
+export interface Stack {
+  items: { kind: string; name: string }[];
+  pack: string;
 }
 
 export interface Finding {

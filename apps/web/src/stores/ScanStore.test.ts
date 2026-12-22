@@ -21,7 +21,7 @@ function report(status: Report["scan"]["status"]): Report {
   return {
     scan: {
       id: "s1", target_url: "https://a.example/", preset_id: "quick-check", verified: false, status, error: null,
-      score: status === "done" ? 60 : null, grade: status === "done" ? "D" : null, summary: null, requests_made: 0,
+      score: status === "done" ? 60 : null, grade: status === "done" ? "D" : null, summary: null, requests_made: 0, stack: null,
       created_at: "", started_at: null, finished_at: null, expires_at: "",
     },
     findings: [],

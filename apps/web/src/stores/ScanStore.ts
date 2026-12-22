@@ -4,6 +4,7 @@ import { api, ApiError, type Finding, type Report, type ScanEvent, type Severity
 export const STAGES = [
   { id: "intake", label: "Intake" },
   { id: "recon", label: "Recon" },
+  { id: "analyse", label: "Scripts" },
   { id: "checks", label: "Checks" },
   { id: "summary", label: "Summary" },
 ] as const;

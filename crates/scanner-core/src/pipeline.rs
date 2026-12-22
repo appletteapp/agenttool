@@ -134,7 +134,22 @@ pub async fn run(
             }
             Ok(()) => {}
         }
-        match check.run(ctx).await {
+        let started = std::time::Instant::now();
+        tracing::debug!(check = check.id(), "check started");
+        let result = check.run(ctx).await;
+        tracing::debug!(
+            check = check.id(),
+            ms = started.elapsed().as_millis() as u64,
+            "check finished"
+        );
+        if started.elapsed() > std::time::Duration::from_secs(5) {
+            tracing::warn!(
+                check = check.id(),
+                ms = started.elapsed().as_millis() as u64,
+                "slow check"
+            );
+        }
+        match result {
             Ok(found) => {
                 for f in found {
                     progress

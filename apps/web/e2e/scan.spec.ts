@@ -4,6 +4,7 @@ import { stubTurnstile } from "./turnstile";
 // vuln-lab hosts (fixtures/vuln-lab, base port 4101). Never a real site.
 const VULN = "https://express.vuln-lab.test:4111/";
 const CLEAN = "https://express-clean.vuln-lab.test:4112/";
+const VITE = "http://vite.vuln-lab.test:4103/";
 
 /** Each test is its own "network": the API trusts X-Forwarded-For from the preview proxy. */
 function asClient(ip: string) {
@@ -46,6 +47,7 @@ test.describe("guest quick check", () => {
     await expect(detail).toContainText("[Contents hidden. Verify ownership to see them.]");
     // Nothing from the planted .env reaches the browser.
     expect(await page.content()).not.toContain("sk_live_");
+    await expect(page.getByTestId("stack")).toContainText("Built with Express");
   });
 
   test("refuses a private address with a clear message", async ({ page }) => {
@@ -53,6 +55,33 @@ test.describe("guest quick check", () => {
     await startScan(page, "http://169.254.169.254/latest/meta-data/");
     await expect(page.getByText("That address points to a private network.")).toBeVisible();
     await expect(page).toHaveURL("/");
+  });
+});
+
+test.describe("guest quick check of a Lovable-style app", () => {
+  asClient("198.51.100.13");
+
+  test("finds the keys shipped in the bundle and shows them only masked", async ({ page }) => {
+    await stubTurnstile(page);
+    await startScan(page, VITE);
+    await expect(page.getByTestId("grade")).toHaveText("F", { timeout: 60_000 });
+    for (const title of [
+      "Supabase service_role key in the site's code",
+      "OpenAI key exposed in the site's code",
+      "Secret-looking value in VITE_ADMIN_API_SECRET",
+      "Public source map reveals the original source code",
+      "AI SDK set to run in the browser (dangerouslyAllowBrowser)",
+    ]) {
+      await expect(page.getByRole("button", { name: title })).toBeVisible();
+    }
+    await page.getByRole("button", { name: "OpenAI key exposed in the site's code" }).click();
+    const detail = page.getByRole("article", { name: "Finding details" });
+    await expect(detail).toContainText("Value: sk-p…");
+    // Only masks reach the browser: no full key, no JWT body.
+    const html = await page.content();
+    expect(html).not.toMatch(/sk-proj-[A-Za-z0-9_-]{20,}/);
+    expect(html).not.toMatch(/eyJ[A-Za-z0-9_-]{10,}\.eyJ/);
+    await expect(page.getByTestId("stack")).toContainText("Lovable + Supabase");
   });
 });
 

@@ -326,3 +326,20 @@ Three new fixture apps, each with a clean twin, so five apps have known stacks: 
 - **CI** points `SEALANT_CHROMIUM` at Playwright's headless shell. Browser tests fail rather than skip when it's missing.
 - **External shapes** (OSV, GoTrue settings, CDP Fetch, chromiumoxide, oxc) are read from their docs and linked in comments. Secret rules are ported from gitleaks' config, and linked.
 - **Also in scope:** a `scans.stack` jsonb migration, the stack line and new evidence in the report UI, and a CHECKS.md row for each check with the fixture it fires on and the clean twin it stays quiet on.
+
+## 9. M2 outcome and M3 carry-over
+
+Built as planned in section 8 and its revisions, with these changes:
+
+- **`secrets.browser_llm_calls` is in family A (Secrets), not D.** The catalog lists it under A, and putting it in D would leave it out of Quick check.
+- **Chromium's DevTools address is looked up by our own code.** chromiumoxide fetches `/json/version` with its own HTTP client, outside safe-http. The `browser` crate makes that one internal request itself over plain TCP, like a database connection. Target traffic never takes that path.
+- **One profile directory per Chromium launch.** chromiumoxide shares one directory by default, so two browsers collided (found when CI ran full Chromium).
+- **No custom seccomp profile.** Chromium runs under Docker's default seccomp profile plus `no-new-privileges`, dropped capabilities and a read-only root. A tuned profile has to be derived and tested with Docker. Docker isn't installed here, so it stays open rather than being guessed.
+- **Google API keys (`AIza…`) are treated as public.** Firebase and Maps ship them to every browser by design. Restricting them is a console setting we can't see from outside.
+
+Still open for M3 and later:
+
+- The Chromium seccomp profile, the nft rules and the Compose stack still need a Docker host to verify. Base images are still unpinned by digest.
+- DOM XSS sinks in bundles (moves to M5 with reflected XSS). GraphQL introspection, Swagger docs, admin panels and subdomain takeover (docs/OPEN_QUESTIONS.md).
+- Router paths found in bundles are collected but not yet fed back into the crawl. Rendered crawls follow links and sitemap pages.
+- Guests can't pick the Vibe-coded app audit until accounts exist (M3). Guest Quick check analyses scripts without rendering.
