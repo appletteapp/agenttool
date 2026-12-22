@@ -32,7 +32,7 @@ fn dns() -> StaticDns {
 }
 
 async fn state(pool: &PgPool, oauth: oauth::Providers) -> AppState {
-    let pools = db::Pools::for_tests(&pool).await.unwrap();
+    let pools = db::Pools::for_tests(pool).await.unwrap();
     AppState {
         mailer: Arc::new(mail::Outbox {
             pool: pools.system.clone(),
