@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "update jobs set locked_at = now() - interval '13 minutes'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "bed4ccfa1ab3fd5f9bcd0fe816b71baac5a7fec8b746dc5fb193a481b7cd28cc"
+}
