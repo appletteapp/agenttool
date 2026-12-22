@@ -16,6 +16,7 @@ mod client;
 mod dns;
 mod ip;
 mod policy;
+pub mod proxy;
 
 pub use client::{Client, ClientBuilder, Error, Hop, Pace, Request, Response, connect_tcp};
 pub use dns::{Dns, DnsError, HickoryDns, OverlayDns, RecordKind, StaticDns};

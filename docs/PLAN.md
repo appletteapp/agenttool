@@ -274,3 +274,55 @@ Still open for M2:
 - A DOCKER-USER firewall rule dropping private ranges from the worker's `outbound` bridge, as a second layer before the egress proxy (M1 review).
 - Replace SSE polling with LISTEN/NOTIFY if stream load grows (streams are capped meanwhile).
 - The front proxy in front of Caddy must set X-Forwarded-For. Confirm with the hosting choice.
+
+## 8. M2 plan: deep client analysis
+
+### New code
+
+- **`crates/browser`** (chromiumoxide 0.9). Launches a local Chromium (tests, dev) or connects to the Compose `chromium` service over CDP. A fresh incognito context per scan. Every request goes to the egress proxy (`--proxy-server`, `--proxy-bypass-list=<-loopback>` so loopback is proxied too, WebRTC limited to proxied UDP). Crawls same-origin pages breadth-first up to the preset's pages and depth. Records requests (URL, method, type, status), script bodies (5 MB each, 20 MB per scan), cookies, localStorage and sessionStorage keys (never values), console errors and WebSocket URLs.
+- **Egress proxy** in `safe-http::proxy`, with a small `egress` binary in the worker crate. HTTP forward proxy: `CONNECT host:port` and absolute-form `GET http://…`. Every connection goes through `connect_tcp`, so the proxy applies the same policy, DNS pinning and private-range refusal as safe-http. Byte caps, timeouts, and a log of refusals.
+- **`crates/js-analysis`**. oxc parses each script. It pulls out string literals together with their property key, call sites (`fetch`, `axios`, `createClient`, `initializeApp`, `new OpenAI`), `dangerouslyAllowBrowser`, env-prefixed keys, endpoint paths and library version banners. It falls back to text scanning when parsing fails. Secret rules are data (`rules/secrets.toml`, 80+ providers): an aho-corasick keyword prefilter, then a regex, then an entropy check. It also decodes JWTs and parses source maps.
+- **Stack fingerprints** live as data (`crates/scanner-core/fingerprints.toml`): builder, framework, host and backend, matched from headers, HTML, bundles and network hosts. Stack packs: the detected stack is stored on the scan and shown in the report. Pack-specific checks fire only when their artifacts exist.
+- **Pipeline:** recon, then render (when the preset says `render = true` and a browser is configured), then analyse, then checks. Without a browser, scripts are still fetched from `<script src>` through safe-http and analysed. Only network capture and storage keys need the browser.
+
+### Checks (passive)
+
+| Id | Catalog row |
+| --- | --- |
+| `secrets.client_secrets` | A: secret keys in HTML and JS (80+ rules) |
+| `secrets.supabase_service_role` | A: JWT with `role: service_role` |
+| `secrets.public_env_prefix` | A: secret-looking values behind `VITE_`, `NEXT_PUBLIC_`, `EXPO_PUBLIC_`, `REACT_APP_` |
+| `secrets.source_maps` | A: public source maps (high if they contain secrets) |
+| `secrets.storage_tokens` | A: auth tokens in localStorage or sessionStorage (needs the browser) |
+| `secrets.tokens_in_urls` | A: tokens or personal data in URLs |
+| `llm.browser_llm_calls` | A: `dangerouslyAllowBrowser`, or page requests to LLM API hosts |
+| `llm.vector_db_credentials` | D: Pinecone, Qdrant, Chroma keys and URLs in the bundle |
+| `backend.supabase_detected`, `backend.firebase_detected` | B: config extracted (info) |
+| `backend.supabase_auth_settings` | B: `/auth/v1/settings`, sign-up open with email confirmation off |
+| `infra.vulnerable_libraries` | F: framework and library versions checked against OSV.dev (`/v1/querybatch`), so it covers the critical framework flaws too |
+
+### Fixtures
+
+Three new fixture apps, each with a clean twin, so five apps have known stacks: Next.js on Vercel (v0 shape), a Firebase app, and a FastAPI chatbot. The Vite + Supabase app gains a Lovable marker, a localStorage token, and a page that calls `fetch('http://169.254.169.254')`. A fake OSV server on a lab host answers `querybatch`.
+
+### Deferred, with reasons
+
+- DOM XSS sinks in bundles. Every React bundle has `innerHTML` in react-dom, so this needs taint tracking to stay under the 5% false-positive bar. Moved to M5 alongside reflected XSS.
+- GraphQL introspection, public Swagger docs, admin panels and subdomain takeover. These are passive but not in the M2 list. Kept in docs/OPEN_QUESTIONS.md.
+- Fix prompts that use each stack's own wording. They arrive with the AI engine in M4.
+
+### Defaults for open choices
+
+1. Quick check stays on static fetches: scripts come from `<script src>` through safe-http. Rendering belongs to the new `vibe-audit` preset (`render = true`, 25 pages, depth 3, `max_mode = "active_safe"`, forced to passive when unverified). Guests can't pick it until accounts exist (M3), so tests and the lab worker use it.
+2. OSV.dev receives only package names and versions, never the target URL.
+3. Compose, the nft rules and the seccomp profile are written but stay unverified until Docker is installed.
+
+### Revisions after plan review
+
+- **Browser requests share the scan's pacer and budget.** CDP `Fetch.enable` pauses every request. The worker waits on the scan's pacer, then continues the request, or fails it once the budget is spent. The egress proxy stays underneath as the SSRF floor.
+- **SSRF proof uses a canary.** The fixture page fetches both `169.254.169.254` and a canary listener on 127.0.0.1. The test asserts that the canary got zero connections and that the proxy logged a refusal for both.
+- **Public-by-design values never count as secrets:** Supabase JWTs whose decoded role is `anon`, Firebase web config `apiKey`, and publishable keys (`pk_*`). Each secret value is reported once, by the most specific check: service_role, then a provider rule, then the env prefix. A source map gets its own finding, raised to high when it holds secrets, and doesn't repeat the secret.
+- **Chromium flags** also disable background networking, component updates and QUIC. The chromiumoxide `fetcher` feature stays off.
+- **CI** points `SEALANT_CHROMIUM` at Playwright's headless shell. Browser tests fail rather than skip when it's missing.
+- **External shapes** (OSV, GoTrue settings, CDP Fetch, chromiumoxide, oxc) are read from their docs and linked in comments. Secret rules are ported from gitleaks' config, and linked.
+- **Also in scope:** a `scans.stack` jsonb migration, the stack line and new evidence in the report UI, and a CHECKS.md row for each check with the fixture it fires on and the clean twin it stays quiet on.

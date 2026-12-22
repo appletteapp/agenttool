@@ -1,0 +1,23 @@
+[package]
+name = "browser"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+chromiumoxide = { version = "0.9.1", default-features = false }
+futures = "0.3.34"
+safe-http = { version = "0.1.0", path = "../safe-http" }
+serde = { version = "1.0.230", features = ["derive"] }
+thiserror = "2.0.21"
+tokio = { version = "1.55.0", features = ["time", "sync", "rt", "macros"] }
+tracing = "0.1.45"
+
+[dev-dependencies]
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "net", "io-util"] }
+safe-http = { path = "../safe-http", features = ["vuln-lab"] }
+async-trait = "0.1.92"
