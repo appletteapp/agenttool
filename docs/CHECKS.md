@@ -1,0 +1,105 @@
+## Detection catalog
+
+Seven check families, weighted toward what AI-built apps actually get wrong: secrets shipped to the browser, Supabase and Firebase left open, auth enforced only in the frontend, and AI endpoints anyone can call. “Passive” checks see only what any browser sees; “Active” checks need a verified domain.
+
+### A. Leaked secrets and client-side exposure
+
+| Check | Mode | Default severity |
+| --- | --- | --- |
+| Secret keys in HTML and JS bundles: OpenAI `sk-` and `sk-proj-`, Anthropic `sk-ant-`, Stripe and Paystack `sk_live_`, AWS `AKIA`, GitHub `ghp_` and `github_pat_`, Resend `re_`, SendGrid `SG.`, Twilio, Google service-account JSON, PEM private keys | Passive | Critical |
+| Supabase `service_role` key in the client: decode every JWT found and read its `role` claim | Passive | Critical |
+| Browser calls straight to an LLM API with a key: `dangerouslyAllowBrowser: true`, requests to `api.openai.com` or `api.anthropic.com` from the page | Passive | Critical |
+| Secret-looking values behind public env prefixes: `VITE_`, `NEXT_PUBLIC_`, `EXPO_PUBLIC_`, `REACT_APP_` | Passive | High |
+| Exposed files: `.env*`, `.git/HEAD` and `.git/config`, `.DS_Store`, `docker-compose.yml`, `*.sql`, `*.zip` and `*.bak` backups, `.vscode/`, debug logs | Passive (signature only for unverified) | Critical to low |
+| Public source maps that reveal original source | Passive | Medium, high if they hold secrets |
+| Auth tokens in localStorage or sessionStorage | Passive | Medium |
+| Tokens or personal data in URLs | Passive | Medium |
+
+### B. Backend services left open
+
+| Check | Mode | Default severity |
+| --- | --- | --- |
+| Supabase detected; project URL and anon key extracted (the anon key is public by design) | Passive | Info |
+| Supabase auth settings from `/auth/v1/settings`: sign-up open with email confirmation off | Passive | Medium |
+| Supabase tables readable without login: list tables from the PostgREST OpenAPI root, read `limit=1` from each with the anon key. Report row counts and column names, never row contents | Active | Critical |
+| Supabase write exposure, inferred from grants and read results without writing; an opt-in canary write inserts and deletes one marked row | Active | Critical |
+| Supabase storage buckets that are public or listable; RPC functions callable by anon | Active | High |
+| Firebase: Firestore reads on common collection names, Realtime Database `/.json?shallow=true`, Storage bucket listing | Active | Critical |
+| PocketBase admin UI, Appwrite console or Hasura console reachable from the internet | Passive | High |
+
+### C. Access control and auth
+
+| Check | Mode | Default severity |
+| --- | --- | --- |
+| API endpoints found in bundles that answer without auth | Active | High |
+| Admin areas guarded only by a frontend route check while the API stays open | Active | Critical |
+| IDOR: swap object IDs between two test accounts | Test accounts | Critical |
+| Privilege escalation and mass assignment: send `role`, `is_admin` or `plan` in profile updates | Test accounts | Critical |
+| JWT weaknesses: `alg: none`, weak HS256 secret (offline wordlist against a token the scanner was issued), no `exp`, lifetime over 24 hours | Test accounts | High |
+| No rate limit on login, sign-up, password reset or OTP (20 requests max, stop at the first 429) | Active | Medium |
+| Reset links built from the Host header; reset tokens leaking through Referer | Active | High |
+| Session cookies missing Secure, HttpOnly or SameSite; session not rotated on login | Passive | Medium |
+| Next.js middleware bypass, CVE-2025-29927 (`x-middleware-subrequest`): version match passive, confirmation active | Passive, then active | Critical |
+
+### D. AI and LLM features
+
+Mapped to the OWASP Top 10 for LLM Applications 2025.
+
+| Check | Mode | Default severity |
+| --- | --- | --- |
+| Open LLM proxy: `/api/chat`, `/api/generate`, `/api/completion` and similar answer anyone with no auth (unbounded consumption, LLM10) | Active | High |
+| No max tokens or per-user rate limit on AI endpoints (5 requests, read headers and behaviour) | Active | Medium |
+| Prompt injection canaries: harmless instructions such as “reply with SEAL-7Q” that should not override the system prompt (LLM01) | Active | Medium |
+| System prompt leakage, high if the prompt holds secrets or internal URLs (LLM07) | Active | Medium |
+| Model output rendered as HTML or Markdown images, a route to XSS and data theft (LLM05) | Active | High |
+| MCP servers on the public internet that list tools without auth (`/mcp`, `/sse`) | Passive, then active | High |
+| Agent endpoints that take real actions without confirmation (LLM06) | Test accounts | Medium |
+| Vector database URLs and keys in the bundle: Pinecone, Qdrant, Chroma (LLM08) | Passive | High |
+
+### E. Web basics
+
+| Check | Mode | Default severity |
+| --- | --- | --- |
+| CORS reflecting any Origin with credentials, or allowing `null` (one request with a foreign Origin) | Passive | High |
+| Reflected XSS with harmless markers; DOM XSS sinks found in bundles | Active; bundle sinks passive | High |
+| SQL and NoSQL injection: boolean and time-based probes, 10 requests per parameter max | Active, opt-in | Critical |
+| SSRF in the app (fetch-from-URL, link previews, image import), confirmed by an out-of-band callback domain | Active, opt-in | Critical |
+| Webhook endpoints that accept unsigned events (Paystack, Hubtel, Stripe): one fake, harmless, unsigned event | Active, opt-in | High |
+| File upload accepting any type, SVG with script, or listable upload folders | Test accounts | High |
+| Open redirect on `next`, `redirect`, `returnTo`, `url` | Active | Medium |
+| HTTPS redirect, HSTS (1 year+), mixed content; TLS versions, chain, hostname, expiry under 14 days | Passive | Medium |
+| Verbose errors and debug modes: stack traces, dev servers in production, Django, Flask or Laravel debug pages | Passive | Medium |
+| Security headers: CSP (missing, `unsafe-inline`, `unsafe-eval`, wildcards), frame-ancestors, X-Content-Type-Options, Referrer-Policy, Permissions-Policy | Passive | Low to medium |
+| GraphQL introspection on; public Swagger or OpenAPI docs; exposed admin panels | Passive | Low to medium |
+
+### F. Infrastructure, DNS and dependencies
+
+| Check | Mode | Default severity |
+| --- | --- | --- |
+| Known critical framework flaws by version fingerprint, such as the React Server Components RCE (CVE-2025-55182) | Passive | Critical |
+| Subdomain takeover: CNAMEs dangling at Vercel, Netlify, Heroku, GitHub Pages or S3 | Passive | High |
+| Outdated JS libraries with known CVEs, versions from bundles and source maps, checked against OSV.dev | Passive | Per CVE |
+| Email spoofing: SPF, DMARC (`p=none` warns), MTA-STS | Passive | Low to medium |
+| CAA, DNSSEC, `security.txt`, privacy policy and cookie notice present (Ghana Data Protection Act 2012, GDPR) | Passive | Info |
+
+### G. Source code (M8: GitHub repo, ZIP, OpenAPI)
+
+- Secrets in files and in full git history, using gitleaks-compatible rules.
+- Dependency CVEs from `package-lock.json`, `pnpm-lock.yaml`, `Cargo.lock`, `requirements.txt` and `poetry.lock`, via OSV.dev.
+- Made-up or typosquatted packages (“slopsquatting”): the package doesn’t exist, appeared in the last 30 days, has very few downloads, or sits one edit away from a popular name.
+- Supabase migrations that create tables without `enable row level security`, or policies `using (true)`.
+- Firebase `firestore.rules` and `storage.rules` with `allow read, write: if true`.
+- Server routes with no auth check, found by tree-sitter patterns plus AI review.
+- Dangerous code: `eval`, `dangerouslySetInnerHTML` on user data, SQL built from strings, shell calls with user input.
+- GitHub Actions running `pull_request_target` on untrusted code, unpinned third-party actions; Dockerfiles running as root or baking in secrets.
+- OpenAPI and Postman files: every listed endpoint tested for missing auth, IDOR and rate limits (active, verified only).
+
+### Rules for unverified domains
+
+- Report that an issue exists, with enough detail to fix it, and hide anything an attacker could reuse: mask secrets (`sk-p…9xQa`), hide exposed file contents, and list skipped active checks as “Verify ownership to run this test.”
+- Read at most the first 512 bytes of a suspected `.env` or `.git` file, enough to confirm its signature.
+- Never test a leaked key against its provider on an unverified scan. On a verified scan, an opt-in liveness check calls one read-only endpoint once.
+
+### Coverage target
+
+No scanner finds everything, so coverage is measured, not promised. `fixtures/vuln-lab` holds apps with planted flaws (Vite + Supabase, Next.js, an Express API, a Firebase app, a chatbot with an open LLM proxy), each with a clean twin. CI fails if recall on planted flaws drops below 95% or false positives on the clean twins exceed 5%. Publish the benchmark on the landing page.
