@@ -94,3 +94,14 @@ html {
 .tag-hatched {
   background-image: repeating-linear-gradient(-45deg, var(--rule) 0 2px, transparent 2px 6px);
 }
+
+/* A tag drops in when the scan stream delivers a finding (docs/DESIGN.md "Motion"). */
+@keyframes tag-drop {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+.tag-drop {
+  animation: tag-drop 180ms ease-out;
+}
