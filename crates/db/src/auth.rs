@@ -27,7 +27,10 @@ impl std::fmt::Debug for User {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("User")
             .field("id", &self.id)
-            .field("password_hash", &self.password_hash.as_ref().map(|_| "[redacted]"))
+            .field(
+                "password_hash",
+                &self.password_hash.as_ref().map(|_| "[redacted]"),
+            )
             .field("totp", &self.totp_enabled_at.is_some())
             .finish_non_exhaustive()
     }
@@ -339,7 +342,11 @@ pub struct EmailToken {
 }
 
 /// Reads a live token without using it (to ask for confirmation first).
-pub async fn peek_email_token(c: &mut PgConnection, purpose: &str, token_hash: &[u8]) -> Result<Option<EmailToken>, sqlx::Error> {
+pub async fn peek_email_token(
+    c: &mut PgConnection,
+    purpose: &str,
+    token_hash: &[u8],
+) -> Result<Option<EmailToken>, sqlx::Error> {
     sqlx::query_as!(
         EmailToken,
         "select email, password_hash, browser_hash from email_tokens

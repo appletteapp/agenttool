@@ -107,8 +107,14 @@ fn valid_name(name: &str) -> Result<String, ApiError> {
         return Err(ApiError::BadRequest("Use a name of 1 to 80 characters.".into()));
     }
     let lower = n.to_ascii_lowercase();
-    if n.chars().any(char::is_control) || n.contains(['<', '>']) || lower.contains("://") || lower.contains("www.") {
-        return Err(ApiError::BadRequest("Use plain words for the name, without links.".into()));
+    if n.chars().any(char::is_control)
+        || n.contains(['<', '>'])
+        || lower.contains("://")
+        || lower.contains("www.")
+    {
+        return Err(ApiError::BadRequest(
+            "Use plain words for the name, without links.".into(),
+        ));
     }
     Ok(n.to_owned())
 }
@@ -341,7 +347,9 @@ pub async fn invite(
     let token = crypto::random_hex(32).map_err(|_| ApiError::Internal)?;
     let mut tx = db::tenant(&s.pools.app, &w.scope()).await?;
     if db::workspaces::invites_today(&mut tx, ws).await? >= INVITES_PER_DAY {
-        return Err(ApiError::TooMany("This workspace has sent today's 50 invitations.".into()));
+        return Err(ApiError::TooMany(
+            "This workspace has sent today's 50 invitations.".into(),
+        ));
     }
     db::workspaces::invite(&mut tx, ws, &email, role, &hash_token(&token), w.user_id).await?;
     tx.commit().await?;
@@ -479,7 +487,9 @@ pub async fn add_domain(
     let token = crypto::random_hex(16).map_err(|_| ApiError::Internal)?;
     let mut tx = db::tenant(&s.pools.app, &w.scope()).await?;
     if db::domains::list(&mut tx, ws).await?.len() >= DOMAINS_PER_WORKSPACE {
-        return Err(ApiError::BadRequest("A workspace can hold 20 domains. Remove one first.".into()));
+        return Err(ApiError::BadRequest(
+            "A workspace can hold 20 domains. Remove one first.".into(),
+        ));
     }
     let d = db::domains::add(&mut tx, ws, &host, &b.method, &token)
         .await?
@@ -540,7 +550,13 @@ mod tests {
     #[test]
     fn workspace_names_are_plain_words() {
         assert_eq!(super::valid_name("  Acme team ").unwrap(), "Acme team");
-        for bad in ["", "Your account is suspended, verify at https://evil.example", "a\nb", "<b>x</b>", "go to www.evil.example"] {
+        for bad in [
+            "",
+            "Your account is suspended, verify at https://evil.example",
+            "a\nb",
+            "<b>x</b>",
+            "go to www.evil.example",
+        ] {
             assert!(super::valid_name(bad).is_err(), "{bad}");
         }
     }

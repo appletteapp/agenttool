@@ -147,7 +147,9 @@ mod tests {
             format!("<html><head><!-- {tag} --></head><body></body></html>"),
             format!("<html><head><script>var s = \"{tag}\";</script></head><body></body></html>"),
             format!("<html><head><template>{tag}</template></head><body></body></html>"),
-            format!("<html><head><script id=__NEXT_DATA__ type=application/json>{{\"x\":\"{tag}\"}}</script></head></html>"),
+            format!(
+                "<html><head><script id=__NEXT_DATA__ type=application/json>{{\"x\":\"{tag}\"}}</script></head></html>"
+            ),
         ] {
             assert_eq!(meta_token(&html), None, "{html}");
         }

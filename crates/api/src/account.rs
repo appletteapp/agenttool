@@ -236,7 +236,8 @@ pub async fn consume(
     if !matches!(b.purpose.as_str(), "signup" | "magic") || b.token.len() != 64 {
         return Err(ApiError::BadRequest("This link isn't valid.".into()));
     }
-    let invalid = || ApiError::BadRequest("This link has expired or was already used. Ask for a new one.".into());
+    let invalid =
+        || ApiError::BadRequest("This link has expired or was already used. Ask for a new one.".into());
     let token_hash = hash_token(&b.token);
     let mut tx = s.pools.system.begin().await?;
     let peek = db::auth::peek_email_token(&mut tx, &b.purpose, &token_hash)
@@ -256,7 +257,11 @@ pub async fn consume(
         None => {
             // A password typed in another browser isn't trusted: the account
             // starts without one, and the owner can set it in Settings.
-            let pw = if same_browser { t.password_hash.as_deref() } else { None };
+            let pw = if same_browser {
+                t.password_hash.as_deref()
+            } else {
+                None
+            };
             let u = db::auth::create_user(&mut tx, &t.email, pw, true).await?;
             audit_user(&mut tx, u.id, "account.created", &b.purpose, &origin.ip_prefix).await?;
             u
@@ -283,7 +288,11 @@ pub async fn sign_in_cookies(
     how: &str,
     claim_guest: bool,
 ) -> Result<(Vec<String>, bool), ApiError> {
-    let guest = if claim_guest { guest::from_cookie(headers, s).await? } else { None };
+    let guest = if claim_guest {
+        guest::from_cookie(headers, s).await?
+    } else {
+        None
+    };
     let issued = auth::issue_session(s, user, origin, guest, how).await?;
     let mut cookies = vec![issued.cookie];
     if guest.is_some() && !issued.mfa_pending {

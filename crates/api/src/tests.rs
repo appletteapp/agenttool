@@ -1255,24 +1255,46 @@ async fn a_link_opened_in_another_browser_needs_confirmation_and_claims_nothing(
     let mut attacker = Agent::new(&app, "198.51.100.100");
     sign_up(&mut attacker, &pool, "attacker@example.com").await;
     let mut fresh = Agent::new(&app, "198.51.100.100");
-    fresh.post("/api/auth/magic-link", json!({ "email": "attacker@example.com" })).await;
+    fresh
+        .post("/api/auth/magic-link", json!({ "email": "attacker@example.com" }))
+        .await;
     let (_, token) = mailed_token(&pool, "attacker@example.com").await;
 
     // ...and sends it to a victim who has guest scans in their browser.
     let mut victim = Agent::new(&app, "198.51.100.101");
     victim.guest().await;
-    let scan_id = scan(&mut victim, "https://site.example", None).await.body["id"].as_str().unwrap().to_owned();
-    let r = victim.post("/api/auth/consume", json!({ "purpose": "magic", "token": token })).await;
+    let scan_id = scan(&mut victim, "https://site.example", None).await.body["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let r = victim
+        .post("/api/auth/consume", json!({ "purpose": "magic", "token": token }))
+        .await;
     assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.raw);
-    assert_eq!(r.body["confirm_email"], "attacker@example.com", "the victim is told whose account this is");
+    assert_eq!(
+        r.body["confirm_email"], "attacker@example.com",
+        "the victim is told whose account this is"
+    );
     assert!(!victim.jar.contains_key(crate::auth::SESSION_COOKIE));
     // Even if the victim confirms, their guest scans stay theirs.
-    let r = victim.post("/api/auth/consume", json!({ "purpose": "magic", "token": token, "confirm": true })).await;
+    let r = victim
+        .post(
+            "/api/auth/consume",
+            json!({ "purpose": "magic", "token": token, "confirm": true }),
+        )
+        .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.raw);
-    assert!(victim.jar.contains_key(crate::guest::COOKIE), "guest cookie untouched");
+    assert!(
+        victim.jar.contains_key(crate::guest::COOKIE),
+        "guest cookie untouched"
+    );
     let ws = Agent::personal(&attacker.me().await);
     let list = attacker.get(&format!("/api/workspaces/{ws}/scans")).await;
-    assert!(!list.raw.contains(&scan_id), "the victim's guest scan moved: {}", list.raw);
+    assert!(
+        !list.raw.contains(&scan_id),
+        "the victim's guest scan moved: {}",
+        list.raw
+    );
 }
 
 #[sqlx::test(migrator = "db::MIGRATOR")]
@@ -1280,23 +1302,52 @@ async fn a_rival_sign_up_cant_set_the_owners_password(pool: PgPool) {
     let app = test_app(&pool).await;
     // The attacker signs up the victim's address with their own password...
     let mut attacker = Agent::new(&app, "198.51.100.102");
-    attacker.post("/api/auth/signup", json!({ "email": "owner@example.com", "password": "attacker chosen phrase" })).await;
+    attacker
+        .post(
+            "/api/auth/signup",
+            json!({ "email": "owner@example.com", "password": "attacker chosen phrase" }),
+        )
+        .await;
     let (_, attacker_token) = mailed_token(&pool, "owner@example.com").await;
     // ...and the victim signs up too, in their own browser.
     let mut owner = Agent::new(&app, "198.51.100.103");
-    owner.post("/api/auth/signup", json!({ "email": "owner@example.com", "password": "the owners own phrase" })).await;
+    owner
+        .post(
+            "/api/auth/signup",
+            json!({ "email": "owner@example.com", "password": "the owners own phrase" }),
+        )
+        .await;
     let (_, owner_token) = mailed_token(&pool, "owner@example.com").await;
 
     // The victim clicks the attacker's mail (it arrived first): it's from
     // another browser, so it needs confirming and the account gets no password.
-    let r = owner.post("/api/auth/consume", json!({ "purpose": "signup", "token": attacker_token, "confirm": true })).await;
+    let r = owner
+        .post(
+            "/api/auth/consume",
+            json!({ "purpose": "signup", "token": attacker_token, "confirm": true }),
+        )
+        .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.raw);
     assert_eq!(owner.me().await["user"]["has_password"], false);
-    let r = attacker.post("/api/auth/login", json!({ "email": "owner@example.com", "password": "attacker chosen phrase" })).await;
-    assert_eq!(r.status, StatusCode::UNAUTHORIZED, "the attacker's password must not work");
+    let r = attacker
+        .post(
+            "/api/auth/login",
+            json!({ "email": "owner@example.com", "password": "attacker chosen phrase" }),
+        )
+        .await;
+    assert_eq!(
+        r.status,
+        StatusCode::UNAUTHORIZED,
+        "the attacker's password must not work"
+    );
     // Using one sign-up link cancelled the other.
     let mut other = Agent::new(&app, "198.51.100.104");
-    let r = other.post("/api/auth/consume", json!({ "purpose": "signup", "token": owner_token, "confirm": true })).await;
+    let r = other
+        .post(
+            "/api/auth/consume",
+            json!({ "purpose": "signup", "token": owner_token, "confirm": true }),
+        )
+        .await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
 }
 
@@ -1307,12 +1358,20 @@ async fn the_verified_domain_limit_holds_under_racing_checks(pool: PgPool) {
     let ws = Agent::personal(&sign_up(&mut a, &pool, "race@example.com").await);
     let mut ids = Vec::new();
     for host in ["one.example", "two.example"] {
-        let d = a.post(&format!("/api/workspaces/{ws}/domains"), json!({ "host": host, "method": "dns" })).await;
+        let d = a
+            .post(
+                &format!("/api/workspaces/{ws}/domains"),
+                json!({ "host": host, "method": "dns" }),
+            )
+            .await;
         ids.push(d.body["id"].as_str().unwrap().parse::<Uuid>().unwrap());
     }
     // Both checks were queued while nothing was verified; both tokens were found.
     let mut c = pool.acquire().await.unwrap();
-    assert_eq!(db::domains::record_check(&mut c, ids[0], None).await.unwrap(), None);
+    assert_eq!(
+        db::domains::record_check(&mut c, ids[0], None).await.unwrap(),
+        None
+    );
     let second = db::domains::record_check(&mut c, ids[1], None).await.unwrap();
     assert!(second.unwrap().contains("1 verified domain"));
     // A second "Check now" while one is waiting is refused.
@@ -1326,7 +1385,10 @@ async fn the_verified_domain_limit_holds_under_racing_checks(pool: PgPool) {
 async fn services_refuse_to_run_as_the_owner(pool: PgPool) {
     let owner = (*pool.connect_options()).clone();
     let r = db::Pools::from_options(owner.clone(), owner).await;
-    assert!(matches!(r, Err(db::ConnectError::WrongRole(_))), "the owner must never serve requests");
+    assert!(
+        matches!(r, Err(db::ConnectError::WrongRole(_))),
+        "the owner must never serve requests"
+    );
 }
 
 #[sqlx::test(migrator = "db::MIGRATOR")]
@@ -1342,6 +1404,9 @@ async fn every_table_the_app_role_can_reach_forces_row_level_security(pool: PgPo
     .unwrap();
     assert!(!tables.is_empty());
     for (t, forced) in tables {
-        assert!(forced, "{t} is reachable by sealant_app without FORCE ROW LEVEL SECURITY");
+        assert!(
+            forced,
+            "{t} is reachable by sealant_app without FORCE ROW LEVEL SECURITY"
+        );
     }
 }

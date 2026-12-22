@@ -156,11 +156,18 @@ pub async fn by_id(c: &mut PgConnection, id: Uuid) -> Result<Option<Domain>, sql
 /// found. A newly verified domain still has to fit the plan's limit, checked
 /// under a per-workspace lock (security review M3, finding 6). Returns the
 /// error actually recorded.
-pub async fn record_check(c: &mut PgConnection, id: Uuid, error: Option<&str>) -> Result<Option<String>, sqlx::Error> {
+pub async fn record_check(
+    c: &mut PgConnection,
+    id: Uuid,
+    error: Option<&str>,
+) -> Result<Option<String>, sqlx::Error> {
     let mut tx = sqlx::Connection::begin(&mut *c).await?;
-    let Some(d) = sqlx::query!("select workspace_id, verified_at from domains where id = $1 for update", id)
-        .fetch_optional(&mut *tx)
-        .await?
+    let Some(d) = sqlx::query!(
+        "select workspace_id, verified_at from domains where id = $1 for update",
+        id
+    )
+    .fetch_optional(&mut *tx)
+    .await?
     else {
         return Ok(error.map(str::to_owned));
     };
