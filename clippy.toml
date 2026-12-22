@@ -1,0 +1,15 @@
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-print-in-tests = true
+
+# All outbound HTTP goes through safe_http::Client (CLAUDE.md).
+# safe-http itself opts out with #[allow(clippy::disallowed_types)] where it builds the inner client.
+disallowed-types = [
+  { path = "reqwest::Client", reason = "use safe_http::Client", allow-invalid = true },
+  { path = "reqwest::ClientBuilder", reason = "use safe_http::Client", allow-invalid = true },
+  { path = "reqwest::blocking::Client", reason = "use safe_http::Client", allow-invalid = true },
+]
+disallowed-methods = [
+  { path = "reqwest::get", reason = "use safe_http::Client", allow-invalid = true },
+  { path = "reqwest::blocking::get", reason = "use safe_http::Client", allow-invalid = true },
+]

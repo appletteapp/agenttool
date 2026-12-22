@@ -1,0 +1,81 @@
+# Dev and production stack. Run from the repo root:
+#   docker compose -f deploy/docker-compose.yml --env-file .env up -d --build
+# Ollama is optional: add --profile ollama.
+# The egress proxy and its firewall rules arrive in M2, with the first Chromium consumer.
+
+name: sealant
+
+services:
+  postgres:
+    image: postgres:18.7-trixie
+    environment:
+      POSTGRES_USER: sealant
+      POSTGRES_DB: sealant
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes: [pgdata:/var/lib/postgresql]
+    networks: [db]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sealant -d sealant"]
+      interval: 5s
+      retries: 10
+
+  api:
+    build: { context: .., dockerfile: deploy/rust.Dockerfile, args: { BIN: api } }
+    environment:
+      API_ADDR: 0.0.0.0:8080
+      RUST_LOG: info
+    depends_on:
+      postgres: { condition: service_healthy }
+    networks: [edge, db]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+
+  worker:
+    build: { context: .., dockerfile: deploy/rust.Dockerfile, args: { BIN: worker } }
+    environment:
+      RUST_LOG: info
+    depends_on:
+      postgres: { condition: service_healthy }
+    networks: [db, scan]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+
+  chromium:
+    # Internal network only: no route out until the M2 egress proxy exists.
+    image: chromedp/headless-shell:160.0.8195.45
+    networks: [scan]
+    user: "65534:65534"
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 1g
+    cpus: 1.0
+    pids_limit: 256
+
+  web:
+    build: { context: .., dockerfile: deploy/web.Dockerfile }
+    ports: ["127.0.0.1:8080:8080"]
+    depends_on: [api]
+    networks: [edge]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+
+  ollama:
+    image: ollama/ollama:0.40.25
+    profiles: [ollama]
+    volumes: [ollama:/root/.ollama]
+    networks: [scan]
+
+networks:
+  edge: {}
+  db: { internal: true }
+  scan: { internal: true }
+
+volumes:
+  pgdata: {}
+  ollama: {}

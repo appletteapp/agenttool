@@ -1,0 +1,96 @@
+@import "@fontsource-variable/archivo/wdth.css";
+@import "@fontsource-variable/martian-mono/index.css";
+@import "tailwindcss";
+
+/* Brand tokens, verbatim from docs/DESIGN.md. */
+@theme {
+  --color-limestone: #E6E9E3;
+  --color-ink: #15232A;
+  --color-harbor: #12262B;
+  --color-steel: #5D6B70;
+  --color-teal: #0B6B66;
+  --color-tag-red: #C23B22;
+  --color-tag-amber: #D99A1E;
+  --color-tag-green: #3B7A4A;
+  --font-sans: "Archivo Variable", system-ui, sans-serif;
+  --font-mono: "Martian Mono Variable", ui-monospace, monospace;
+  --radius-input: 2px;
+  --radius-panel: 6px;
+  --radius-dialog: 10px;
+}
+
+/* Semantic tokens that flip with [data-theme]. Components use these, so a
+   subtree can be forced light or dark (the design-system page shows both). */
+@theme inline {
+  --color-page: var(--page);
+  --color-surface: var(--surface);
+  --color-fg: var(--fg);
+  --color-muted: var(--muted);
+  --color-rule: var(--rule);
+  --color-accent: var(--accent);
+  --color-on-accent: var(--on-accent);
+  --color-danger: var(--danger);
+}
+
+[data-theme="light"] {
+  --page: var(--color-limestone);
+  --surface: #F1F3EF;
+  --fg: var(--color-ink);
+  --muted: var(--color-steel);
+  --rule: rgb(93 107 112 / 0.3);
+  --accent: var(--color-teal);
+  --on-accent: #FFFFFF;
+  /* Tag red darkened for 4.5:1 as text; fills keep the brand red. */
+  --danger: #B0341E;
+  color-scheme: light;
+}
+
+[data-theme="dark"] {
+  --page: var(--color-harbor);
+  --surface: #1A3137;
+  --fg: #E6E9E3;
+  --muted: #9AA8AC;
+  --rule: rgb(154 168 172 / 0.3);
+  /* Brand teal lightened for 4.5:1 on deep harbor. */
+  --accent: #3FA9A2;
+  --on-accent: var(--color-ink);
+  --danger: #EE826B;
+  color-scheme: dark;
+}
+
+[data-theme] {
+  background-color: var(--page);
+  color: var(--fg);
+}
+
+html {
+  font-family: var(--font-sans);
+  font-size: 16px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.font-expanded {
+  font-stretch: 125%;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Inspection tag: clipped top corners and a punched hole on the left. */
+.tag {
+  clip-path: polygon(6px 0, calc(100% - 6px) 0, 100% 6px, 100% 100%, 0 100%, 0 6px);
+  mask: radial-gradient(circle 3px at 9px 50%, transparent 2.5px, #000 3px);
+}
+.tag-hatched {
+  background-image: repeating-linear-gradient(-45deg, var(--rule) 0 2px, transparent 2px 6px);
+}
