@@ -70,14 +70,23 @@ async fn scan(lab: &Lab, app: App, twin: Twin, preset: &str, browser: Option<&Br
         assert!(ctx.client.rendered, "render failed for {app:?} {twin:?}");
     }
     let outcome = run(&ctx, &checks, &preset, &Quiet).await;
-    // No secret value may reach evidence, titles or locations.
+    // No secret value may reach evidence, titles or locations: provider-rule
+    // secrets, JWTs, and every secret-looking literal (env-prefix and
+    // vector-DB values aren't in `secrets`).
+    let mut values: Vec<&str> = ctx.client.secrets.iter().map(|s| s.value.as_str()).collect();
+    values.extend(ctx.client.jwts.iter().map(|j| j.token.as_str()));
+    values.extend(
+        ctx.client
+            .scripts
+            .iter()
+            .flat_map(|s| &s.facts.literals)
+            .filter(|l| l.key.is_some() && js_analysis::secret_looking(&l.value))
+            .map(|l| l.value.as_str()),
+    );
     for f in &outcome.findings {
-        for s in &ctx.client.secrets {
-            let blob = format!("{} {} {}", f.title, f.location, f.evidence);
-            assert!(!blob.contains(&s.value), "{} leaked a secret", f.check_id);
-        }
-        for j in &ctx.client.jwts {
-            assert!(!f.evidence.contains(&j.token), "{} leaked a JWT", f.check_id);
+        let blob = format!("{} {} {}", f.title, f.location, f.evidence);
+        for v in &values {
+            assert!(!blob.contains(v), "{} leaked a secret-looking value", f.check_id);
         }
     }
     Scan {

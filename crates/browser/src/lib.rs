@@ -21,8 +21,9 @@ use chromiumoxide::{
         browser_protocol::{
             fetch::{ContinueRequestParams, EventRequestPaused, FailRequestParams},
             network::{
-                ErrorReason, EventLoadingFailed, EventLoadingFinished, EventRequestWillBeSent,
-                EventResponseReceived, EventWebSocketCreated, GetResponseBodyParams, ResourceType,
+                ErrorReason, EventDataReceived, EventLoadingFailed, EventLoadingFinished,
+                EventRequestWillBeSent, EventResponseReceived, EventWebSocketCreated, GetResponseBodyParams,
+                ResourceType,
             },
             target::{CreateBrowserContextParams, CreateTargetParams},
         },
@@ -39,6 +40,33 @@ pub const SCRIPT_CAP: usize = 5 * 1024 * 1024;
 pub const SCRIPTS_TOTAL_CAP: usize = 20 * 1024 * 1024;
 /// Most requests and console lines kept in one capture.
 const LOG_CAP: usize = 2000;
+/// Longest URL or console line kept.
+const LINE_CAP: usize = 2048;
+/// Most DOM characters read back per page.
+const DOM_CAP: usize = 2_000_000;
+/// WebSockets aren't paused by CDP Fetch, so each one costs a request from
+/// the budget, and a page that opens more than this many ends the crawl.
+const MAX_WEBSOCKETS: usize = 5;
+
+/// Runs before any page script in every frame: no service workers or shared
+/// workers (their own targets, outside the page's Fetch gate), and at most
+/// `MAX_WEBSOCKETS` sockets per document, refused synchronously. The CDP
+/// listener that closes the page is the backstop for sockets opened elsewhere.
+const INIT_JS: &str = "(() => { try { Object.defineProperty(navigator, 'serviceWorker', { get: () => undefined }); } catch (e) {} \
+  try { delete window.SharedWorker; window.SharedWorker = undefined; } catch (e) {} \
+  try { const WS = window.WebSocket; let n = 0; \
+    window.WebSocket = new Proxy(WS, { construct(t, a) { if (++n > 5) { throw new DOMException('blocked', 'SecurityError'); } return Reflect.construct(t, a); } }); } catch (e) {} })();";
+
+fn cut(mut s: String, max: usize) -> String {
+    if s.len() > max {
+        let mut c = max;
+        while !s.is_char_boundary(c) {
+            c -= 1;
+        }
+        s.truncate(c);
+    }
+    s
+}
 /// A page counts as settled after this long without network activity.
 const QUIET: Duration = Duration::from_millis(600);
 const PAGE_MAX: Duration = Duration::from_secs(15);
@@ -143,6 +171,8 @@ fn args(proxy: &str) -> Vec<String> {
         "--disable-domain-reliability".into(),
         "--no-pings".into(),
         "--dns-prefetch-disable".into(),
+        // Keep cross-site frames in the page's process, under the page's Fetch gate.
+        "--disable-site-isolation-trials".into(),
         "--ignore-certificate-errors".into(), // the TLS check judges certificates itself
     ]
 }
@@ -195,6 +225,11 @@ impl Browser {
             user_agent: config.user_agent,
             profile,
         })
+    }
+
+    /// False once the DevTools connection has ended (Chromium crashed or was killed).
+    pub fn alive(&self) -> bool {
+        !self.handler.is_finished()
     }
 
     /// Renders `start` and same-origin pages breadth-first. `seeds` are more
@@ -294,6 +329,8 @@ struct Shared {
     capture: Capture,
     /// network request id -> (index into requests, resource type)
     index: HashMap<String, (usize, ResourceType)>,
+    /// network request id -> decoded bytes received so far
+    received: HashMap<String, i64>,
     script_bytes: usize,
     last_activity: Option<Instant>,
 }
@@ -325,18 +362,32 @@ async fn run_crawl(
     pace: Arc<dyn Pace>,
 ) -> Result<Capture, Error> {
     let shared = Arc::new(Mutex::new(Shared::default()));
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut tasks = Vec::new();
     let _ = page.set_user_agent(user_agent).await;
+    page.evaluate_on_new_document(INIT_JS).await?;
+    let start_host = start.host_str().unwrap_or_default().to_owned();
 
-    // Gate: every request waits on the pacer, or fails once the budget is spent.
+    // Gate: every request waits on the pacer, or fails once the budget is
+    // spent. Documents from another site are refused: a redirect or script
+    // navigation must not carry the crawl off the target (review M2, finding 3).
     let mut paused = page.event_listener::<EventRequestPaused>().await?;
-    let p = page.clone();
+    let (p, stop_gate, pace_gate) = (page.clone(), stop.clone(), pace.clone());
     tasks.push(tokio::spawn(async move {
         while let Some(ev) = paused.next().await {
-            let (p, pace) = (p.clone(), pace.clone());
+            let (p, pace, stop) = (p.clone(), pace_gate.clone(), stop_gate.clone());
+            let start_host = start_host.clone();
             tokio::spawn(async move {
                 let web = ev.request.url.starts_with("http:") || ev.request.url.starts_with("https:");
-                let allowed = !web || pace.wait().await.is_ok();
+                let off_site = ev.resource_type == ResourceType::Document
+                    && Url::parse(&ev.request.url)
+                        .ok()
+                        .and_then(|u| u.host_str().map(|h| !safe_http::same_site(h, &start_host)))
+                        .unwrap_or(true);
+                let allowed = !off_site && (!web || pace.wait().await.is_ok());
+                if web && !off_site && !allowed {
+                    stop.store(true, std::sync::atomic::Ordering::SeqCst); // budget spent
+                }
                 let _ = if allowed {
                     p.execute(ContinueRequestParams::new(ev.request_id.clone()))
                         .await
@@ -365,7 +416,7 @@ async fn run_crawl(
             let rt = ev.r#type.clone().unwrap_or(ResourceType::Other);
             let i = g.capture.requests.len();
             g.capture.requests.push(NetRequest {
-                url: ev.request.url.clone(),
+                url: cut(ev.request.url.clone(), LINE_CAP),
                 method: ev.request.method.clone(),
                 resource_type: rt.as_ref().to_owned(),
                 status: None,
@@ -387,6 +438,18 @@ async fn run_crawl(
         }
     }));
 
+    let mut data = page.event_listener::<EventDataReceived>().await?;
+    let s = shared.clone();
+    tasks.push(tokio::spawn(async move {
+        while let Some(ev) = data.next().await {
+            touch(&s);
+            let mut g = lock(&s);
+            if g.received.len() < LOG_CAP || g.received.contains_key(ev.request_id.inner()) {
+                *g.received.entry(ev.request_id.inner().clone()).or_insert(0) += ev.data_length;
+            }
+        }
+    }));
+
     let mut finished = page.event_listener::<EventLoadingFinished>().await?;
     let (s, p) = (shared.clone(), page.clone());
     tasks.push(tokio::spawn(async move {
@@ -396,7 +459,9 @@ async fn run_crawl(
             let Some((i, ResourceType::Script)) = entry else {
                 continue;
             };
-            if lock(&s).script_bytes >= SCRIPTS_TOTAL_CAP {
+            // Never pull an oversized body over CDP: check the decoded size first.
+            let size = lock(&s).received.get(ev.request_id.inner()).copied().unwrap_or(0);
+            if lock(&s).script_bytes >= SCRIPTS_TOTAL_CAP || size > SCRIPT_CAP as i64 || size == 0 {
                 continue;
             }
             let Ok(res) = p.execute(GetResponseBodyParams::new(ev.request_id.clone())).await else {
@@ -435,12 +500,19 @@ async fn run_crawl(
     }));
 
     let mut ws = page.event_listener::<EventWebSocketCreated>().await?;
-    let s = shared.clone();
+    let (s, stop_ws, p_ws) = (shared.clone(), stop.clone(), page.clone());
     tasks.push(tokio::spawn(async move {
         while let Some(ev) = ws.next().await {
-            let mut g = lock(&s);
-            if g.capture.websockets.len() < LOG_CAP {
-                g.capture.websockets.push(ev.url.clone());
+            let opened = {
+                let mut g = lock(&s);
+                g.capture.websockets.push(cut(ev.url.clone(), LINE_CAP));
+                g.capture.websockets.len()
+            };
+            if opened > MAX_WEBSOCKETS || pace.wait().await.is_err() {
+                // Closing the page closes its sockets and ends the crawl.
+                stop_ws.store(true, std::sync::atomic::Ordering::SeqCst);
+                let _ = p_ws.clone().close().await;
+                break;
             }
         }
     }));
@@ -459,7 +531,7 @@ async fn run_crawl(
                 .collect();
             let mut g = lock(&s);
             if g.capture.console_errors.len() < LOG_CAP {
-                g.capture.console_errors.push(text.join(" "));
+                g.capture.console_errors.push(cut(text.join(" "), LINE_CAP));
             }
         }
     }));
@@ -470,7 +542,9 @@ async fn run_crawl(
         while let Some(ev) = thrown.next().await {
             let mut g = lock(&s);
             if g.capture.console_errors.len() < LOG_CAP {
-                g.capture.console_errors.push(ev.exception_details.text.clone());
+                g.capture
+                    .console_errors
+                    .push(cut(ev.exception_details.text.clone(), LINE_CAP));
             }
         }
     }));
@@ -481,7 +555,7 @@ async fn run_crawl(
     let mut pages = Vec::new();
     let mut storage: Vec<StorageItem> = Vec::new();
     while let Some((url, depth)) = queue.pop_front() {
-        if pages.len() >= limits.pages {
+        if pages.len() >= limits.pages || stop.load(std::sync::atomic::Ordering::SeqCst) {
             break;
         }
         let mut key = url.clone();
@@ -497,7 +571,25 @@ async fn run_crawl(
         }
         settle(&shared).await;
         let final_url = page.url().await.ok().flatten().unwrap_or_else(|| url.to_string());
-        let html = page.content().await.unwrap_or_default();
+        // Off-site navigations are refused at the gate; this is the backstop.
+        let on_site = Url::parse(&final_url)
+            .ok()
+            .and_then(|u| {
+                u.host_str()
+                    .map(|h| safe_http::same_site(h, start.host_str().unwrap_or_default()))
+            })
+            .unwrap_or(false);
+        if !on_site {
+            continue;
+        }
+        let html = page
+            .evaluate(format!(
+                "document.documentElement ? document.documentElement.outerHTML.slice(0, {DOM_CAP}) : ''"
+            ))
+            .await
+            .ok()
+            .and_then(|r| r.into_value::<String>().ok())
+            .unwrap_or_default();
         pages.push(RenderedPage { url: final_url, html });
         if let Ok(items) = page.evaluate(STORAGE_JS).await.and_then(|r| {
             r.into_value::<Vec<StorageItem>>()

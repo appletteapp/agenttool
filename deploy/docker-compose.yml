@@ -83,14 +83,21 @@ services:
   chromium:
     # Internal network only: every request goes to the egress proxy. The
     # worker also sets the proxy on each scan's browser context.
+    # Run exactly one worker per Chromium: the worker pauses every request in
+    # the browser (CDP Fetch), and a second worker's pages would hang.
     image: chromedp/headless-shell:160.0.8195.45
     command:
       - --proxy-server=http://egress:3128
       - --proxy-bypass-list=<-loopback>
       - --force-webrtc-ip-handling-policy=disable_non_proxied_udp
+      # Same as crates/browser/src/lib.rs args(), so a remote Chromium matches a local one.
+      - --webrtc-ip-handling-policy=disable_non_proxied_udp
       - --disable-quic
       - --disable-background-networking
       - --disable-component-update
+      - --disable-domain-reliability
+      - --dns-prefetch-disable
+      - --disable-site-isolation-trials
       - --no-pings
     depends_on: [egress]
     networks: [scan]

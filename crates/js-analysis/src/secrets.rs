@@ -53,6 +53,10 @@ const FILES: [&str; 2] = [
 
 pub static RULES: LazyLock<RuleSet> = LazyLock::new(RuleSet::load);
 
+/// Most distinct secrets (or JWTs) taken from one text. A real bundle has a
+/// handful; hostile input could have millions.
+pub const HITS_PER_TEXT: usize = 200;
+
 impl RuleSet {
     fn load() -> Self {
         let mut rules = Vec::new();
@@ -128,6 +132,7 @@ impl RuleSet {
             }
         }
         let mut out: Vec<SecretHit> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         for (i, rule) in self.rules.iter().enumerate().filter(|(i, _)| wanted[*i]) {
             let Some(re) = rule.regex() else { continue };
             for caps in re.captures_iter(text) {
@@ -142,7 +147,7 @@ impl RuleSet {
                 if rule.entropy.is_some_and(|min| entropy(value) < min) {
                     continue;
                 }
-                if out.iter().any(|h| h.value == value) {
+                if !seen.insert(value) {
                     continue;
                 }
                 out.push(SecretHit {
@@ -150,6 +155,9 @@ impl RuleSet {
                     value: value.to_owned(),
                     offset: m.start(),
                 });
+                if out.len() >= HITS_PER_TEXT {
+                    return out;
+                }
             }
         }
         out
@@ -202,29 +210,24 @@ pub fn entropy(s: &str) -> f64 {
     counts.values().map(|&c| -(c / n) * (c / n).log2()).sum()
 }
 
-/// First 4 and last 4 characters, the only part of a secret ever shown.
+/// The only part of a secret ever shown: first and last 4 characters for
+/// values of 32+ characters, 2 and 2 from 16, nothing below. Shorter values
+/// would give away too large a share (security review M2, finding 10).
 pub fn mask(s: &str) -> String {
     let chars: Vec<char> = s.chars().collect();
-    if chars.len() <= 12 {
-        return "[redacted]".into();
-    }
-    let head: String = chars[..4].iter().collect();
-    let tail: String = chars[chars.len() - 4..].iter().collect();
+    let keep = match chars.len() {
+        n if n >= 32 => 4,
+        n if n >= 16 => 2,
+        _ => return "[redacted]".into(),
+    };
+    let head: String = chars[..keep].iter().collect();
+    let tail: String = chars[chars.len() - keep..].iter().collect();
     format!("{head}…{tail}")
 }
 
 /// SHA-256 of the secret plus its mask (docs/SPEC.md "Finding fields").
 pub fn fingerprint(s: &str) -> String {
     format!("sha256:{} {}", hex::encode(Sha256::digest(s.as_bytes())), mask(s))
-}
-
-/// 1-based line of a byte offset.
-pub fn line_of(text: &str, offset: usize) -> usize {
-    text.as_bytes()[..offset.min(text.len())]
-        .iter()
-        .filter(|&&b| b == b'\n')
-        .count()
-        + 1
 }
 
 #[cfg(test)]
@@ -267,6 +270,14 @@ mod tests {
     }
 
     #[test]
+    fn hits_per_text_are_capped() {
+        let text: String = (0..1000u64)
+            .map(|i| format!("k=\"ghp_{}\";", noise(36, i + 100)))
+            .collect();
+        assert_eq!(RULES.scan(&text).len(), HITS_PER_TEXT);
+    }
+
+    #[test]
     fn low_entropy_and_ordinary_code_stay_quiet() {
         let text = format!(
             "function render(){{return document.getElementById('root')}} var key=\"ghp_{}\";",
@@ -283,5 +294,6 @@ mod tests {
         assert!(fp.starts_with("sha256:") && fp.ends_with("sk-p…9xQa"));
         assert!(!fp.contains(&"M".repeat(8)));
         assert_eq!(mask("short"), "[redacted]");
+        assert_eq!(mask("abcdefghijklmnop"), "ab…op");
     }
 }

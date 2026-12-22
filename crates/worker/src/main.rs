@@ -25,7 +25,7 @@ struct State {
     http_port_for: HashMap<u16, u16>,
     worker_id: String,
     /// Headless Chromium, when configured. Presets that render need it.
-    browser: Option<browser::Browser>,
+    browser: BrowserSlot,
 }
 
 struct DbProgress {
@@ -90,7 +90,12 @@ async fn scan(
             Some(format!("{} pages", ctx.pages.len())),
         ))
         .await;
-    scanner_core::client_side(&mut ctx, state.browser.as_ref(), &preset, progress).await;
+    let browser = if preset.render {
+        state.browser.get(&state.client).await
+    } else {
+        None
+    };
+    scanner_core::client_side(&mut ctx, browser.as_deref(), &preset, progress).await;
     let outcome = scanner_core::run(&ctx, &state.checks, &preset, progress).await;
     Ok((outcome, ctx.client.stack))
 }
@@ -200,7 +205,9 @@ async fn main() -> anyhow::Result<()> {
         .tolerate_bad_certs();
     let (builder, checks_config, http_port_for) = lab::configure(builder, dns)?;
     let client = builder.build()?;
-    let browser = start_browser(&client).await?;
+    let browser = BrowserSlot(tokio::sync::RwLock::new(
+        start_browser(&client).await?.map(Arc::new),
+    ));
     let state = Arc::new(State {
         pool: pool.clone(),
         browser,
@@ -251,6 +258,38 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The shared browser, relaunched when it has died, so one crashed Chromium
+/// doesn't leave every later scan without rendering.
+struct BrowserSlot(tokio::sync::RwLock<Option<Arc<browser::Browser>>>);
+
+impl BrowserSlot {
+    async fn get(&self, client: &Client) -> Option<Arc<browser::Browser>> {
+        let current = self.0.read().await.clone()?;
+        if current.alive() {
+            return Some(current);
+        }
+        let mut slot = self.0.write().await;
+        if let Some(b) = slot.as_ref()
+            && b.alive()
+        {
+            return Some(b.clone()); // another scan already relaunched it
+        }
+        tracing::warn!("browser connection lost, restarting");
+        match start_browser(client).await {
+            Ok(Some(b)) => {
+                let b = Arc::new(b);
+                *slot = Some(b.clone());
+                Some(b)
+            }
+            Ok(None) => None,
+            Err(e) => {
+                tracing::error!(error = %e, "browser restart failed");
+                None
+            }
+        }
+    }
+}
+
 /// Chromium from SEALANT_CHROMIUM (a binary to launch) or CHROMIUM_WS (a
 /// running browser: its ws:// DevTools address, or http://host:9222). Its traffic goes to
 /// EGRESS_PROXY; when that's unset and Chromium runs locally, the worker
@@ -261,6 +300,13 @@ async fn start_browser(client: &Client) -> anyhow::Result<Option<browser::Browse
     if executable.is_none() && connect.is_none() {
         tracing::warn!("no browser configured: scans fetch scripts directly and skip rendering");
         return Ok(None);
+    }
+    #[cfg(not(debug_assertions))]
+    if executable.is_some() {
+        tracing::warn!(
+            "SEALANT_CHROMIUM launches Chromium inside the worker, next to its database credentials. \
+             In production, run Chromium in its own container and set CHROMIUM_WS."
+        );
     }
     let proxy = match std::env::var("EGRESS_PROXY").ok().filter(|v| !v.is_empty()) {
         Some(p) => p,

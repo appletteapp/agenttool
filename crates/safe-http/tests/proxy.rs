@@ -108,3 +108,74 @@ async fn allowed_targets_pass_through() {
     assert_eq!(hits.load(Ordering::SeqCst), 2);
     assert!(refusals.list().is_empty());
 }
+
+#[tokio::test]
+async fn a_second_request_on_a_plain_http_connection_never_reaches_the_first_upstream() {
+    let (lab, hits) = canary().await;
+    let (p, _) = proxy(lab).await;
+    // Two pipelined requests: the second, for another host, must not be piped
+    // to the first request's upstream.
+    let res = send(
+        p,
+        &format!(
+            "GET http://{LAB_HOST}:{lab}/a HTTP/1.1\r\nHost: x\r\n\r\n\
+             GET http://evil.example/ HTTP/1.1\r\nHost: evil.example\r\n\r\n"
+        ),
+    )
+    .await;
+    assert!(res.starts_with("HTTP/1.1 200"), "{res:?}");
+    assert_eq!(res.matches("HTTP/1.1").count(), 1, "{res:?}");
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn chunked_and_oversized_bodies_are_refused() {
+    let (lab, hits) = canary().await;
+    let (p, _) = proxy(lab).await;
+    for head in ["Transfer-Encoding: chunked", "Content-Length: 99999999999"] {
+        let res = send(
+            p,
+            &format!("POST http://{LAB_HOST}:{lab}/ HTTP/1.1\r\n{head}\r\n\r\n"),
+        )
+        .await;
+        assert!(res.starts_with("HTTP/1.1 403"), "{head}: {res:?}");
+    }
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+}
+
+/// Like hyper: answers only if the client hasn't half-closed after its request.
+async fn strict_server() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf).await;
+                let mut probe = [0u8; 1];
+                let eof = matches!(
+                    tokio::time::timeout(std::time::Duration::from_millis(200), s.read(&mut probe)).await,
+                    Ok(Ok(0))
+                );
+                if !eof {
+                    let _ = s
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                        .await;
+                }
+            });
+        }
+    });
+    port
+}
+
+#[tokio::test]
+async fn the_proxy_does_not_half_close_the_upstream() {
+    let lab = strict_server().await;
+    let (p, _) = proxy(lab).await;
+    let res = send(
+        p,
+        &format!("GET http://{LAB_HOST}:{lab}/ HTTP/1.1\r\nHost: x\r\n\r\n"),
+    )
+    .await;
+    assert!(res.ends_with("ok"), "{res:?}");
+}

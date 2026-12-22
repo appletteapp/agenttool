@@ -33,16 +33,7 @@ pub async fn opted_out(dns: &dyn safe_http::Dns, host: &str) -> bool {
     false
 }
 
-/// Same site, or the same site with or without a leading "www.".
-pub fn same_site(a: &str, b: &str) -> bool {
-    let strip = |h: &str| {
-        h.trim_end_matches('.')
-            .to_ascii_lowercase()
-            .trim_start_matches("www.")
-            .to_owned()
-    };
-    strip(a) == strip(b)
-}
+pub use safe_http::same_site;
 
 pub use client::{
     ClientSide, FirebaseConfig, FoundJwt, FoundSecret, Script, SourceMapFile, Stack, StackItem,

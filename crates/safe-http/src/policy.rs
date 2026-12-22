@@ -72,6 +72,17 @@ fn local_name(host: &str) -> bool {
         || h == "metadata.google.internal"
 }
 
+/// Same site, or the same site with or without a leading "www.".
+pub fn same_site(a: &str, b: &str) -> bool {
+    let strip = |h: &str| {
+        h.trim_end_matches('.')
+            .to_ascii_lowercase()
+            .trim_start_matches("www.")
+            .to_owned()
+    };
+    strip(a) == strip(b)
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Policy {
     /// Exact vuln-lab host -> ports that may reach loopback. Tests only.

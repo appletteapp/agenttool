@@ -337,6 +337,13 @@ Built as planned in section 8 and its revisions, with these changes:
 - **No custom seccomp profile.** Chromium runs under Docker's default seccomp profile plus `no-new-privileges`, dropped capabilities and a read-only root. A tuned profile has to be derived and tested with Docker. Docker isn't installed here, so it stays open rather than being guessed.
 - **Google API keys (`AIza…`) are treated as public.** Firebase and Maps ship them to every browser by design. Restricting them is a console setting we can't see from outside.
 
+Security review (M2): one critical, three high, three medium and four low findings were fixed. They are listed in CHANGELOG.md, each with a test. Still open from it:
+
+- **Secret fingerprints are unsalted SHA-256.** They should become an HMAC with a server key once the `crypto` crate exists (M4). Fingerprints are never sent to the browser.
+- **One Chromium serves all scans.** A renderer exploit would reach other scans' contexts, because the image runs with `--no-sandbox`. Consider one browser per scan, or a seccomp profile that allows Chromium's sandbox, before M5 brings test-account sessions.
+- **chromiumoxide reads CDP messages without a size limit.** Our own reads are bounded. An unbounded event (for example, a huge data: URL) is limited only by the container's memory limit.
+- **WebSockets opened from inside a worker** are counted and end the crawl, but a burst can land before the page closes.
+
 Still open for M3 and later:
 
 - The Chromium seccomp profile, the nft rules and the Compose stack still need a Docker host to verify. Base images are still unpinned by digest.

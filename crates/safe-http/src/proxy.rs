@@ -29,6 +29,12 @@ const HEAD_CAP: usize = 16 * 1024;
 pub const CONNECTION_CAP: u64 = 32 * 1024 * 1024;
 /// A connection is closed after this long, whatever it is doing.
 pub const CONNECTION_LIFETIME: Duration = Duration::from_secs(120);
+/// Time allowed for a client to send its request head.
+const HEAD_TIMEOUT: Duration = Duration::from_secs(10);
+/// Most open client connections at once.
+const MAX_CONNECTIONS: usize = 256;
+/// Largest request body forwarded on a plain-HTTP request.
+const BODY_CAP: usize = 10 * 1024 * 1024;
 
 /// One refused connection: where it tried to go and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,7 +63,11 @@ impl Refusals {
 
 /// Serves until the listener fails. Uses `client`'s policy and DNS.
 pub async fn serve(listener: TcpListener, client: Client, refusals: Refusals) {
+    let slots = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
     loop {
+        let Ok(permit) = slots.clone().acquire_owned().await else {
+            return;
+        };
         let Ok((stream, _)) = listener.accept().await else {
             continue;
         };
@@ -65,6 +75,7 @@ pub async fn serve(listener: TcpListener, client: Client, refusals: Refusals) {
         let refusals = refusals.clone();
         tokio::spawn(async move {
             let _ = tokio::time::timeout(CONNECTION_LIFETIME, handle(stream, &client, &refusals)).await;
+            drop(permit);
         });
     }
 }
@@ -100,7 +111,7 @@ async fn refuse(stream: &mut TcpStream, refusals: &Refusals, target: &str, e: &E
 }
 
 async fn handle(mut stream: TcpStream, client: &Client, refusals: &Refusals) {
-    let Some((head, rest)) = read_head(&mut stream).await else {
+    let Ok(Some((head, rest))) = tokio::time::timeout(HEAD_TIMEOUT, read_head(&mut stream)).await else {
         return;
     };
     let mut lines = head.split("\r\n");
@@ -111,10 +122,10 @@ async fn handle(mut stream: TcpStream, client: &Client, refusals: &Refusals) {
     };
 
     if method.eq_ignore_ascii_case("CONNECT") {
+        // IPv6 literals keep their brackets: connect_tcp parses them as a URL host.
         let Some((host, port)) = target.rsplit_once(':') else {
             return;
         };
-        let host = host.trim_start_matches('[').trim_end_matches(']');
         let Ok(port) = port.parse::<u16>() else {
             return;
         };
@@ -150,11 +161,45 @@ async fn handle(mut stream: TcpStream, client: &Client, refusals: &Refusals) {
     let (Some(host), Some(port)) = (url.host_str(), url.port_or_known_default()) else {
         return;
     };
-    let host = host.trim_start_matches('[').trim_end_matches(']');
     let shown = format!("{host}:{port}");
     if let Err(e) = client.policy().check_url(&url) {
         refuse(&mut stream, refusals, &shown, &Error::Blocked(e)).await;
         return;
+    }
+    // One request per connection (security review M2, finding 8): only this
+    // request's body goes upstream, then only the response comes back, so a
+    // later request on the same client connection can't reach this upstream.
+    let mut content_length = 0usize;
+    for line in head.split("\r\n").skip(1) {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        let name = name.trim();
+        if name.eq_ignore_ascii_case("transfer-encoding") {
+            refuse(
+                &mut stream,
+                refusals,
+                &shown,
+                &Error::Connect("chunked request bodies aren't forwarded".into()),
+            )
+            .await;
+            return;
+        }
+        if name.eq_ignore_ascii_case("content-length") {
+            match value.trim().parse::<usize>() {
+                Ok(n) if n <= BODY_CAP => content_length = n,
+                _ => {
+                    refuse(
+                        &mut stream,
+                        refusals,
+                        &shown,
+                        &Error::Connect("request body too large".into()),
+                    )
+                    .await;
+                    return;
+                }
+            }
+        }
     }
     let mut upstream = match connect_tcp(client.policy(), client.dns().as_ref(), host, port).await {
         Ok((s, _)) => s,
@@ -163,7 +208,7 @@ async fn handle(mut stream: TcpStream, client: &Client, refusals: &Refusals) {
             return;
         }
     };
-    // Origin-form request line, no proxy headers, one request per connection.
+    // Origin-form request line, no proxy headers.
     let path = match url.query() {
         Some(q) => format!("{}?{q}", url.path()),
         None => url.path().to_owned(),
@@ -186,7 +231,24 @@ async fn handle(mut stream: TcpStream, client: &Client, refusals: &Refusals) {
     if upstream.write_all(out.as_bytes()).await.is_err() {
         return;
     }
-    pipe(stream, upstream, &rest).await;
+    let mut body = rest;
+    body.truncate(content_length);
+    while body.len() < content_length {
+        let mut chunk = vec![0u8; (content_length - body.len()).min(64 * 1024)];
+        match stream.read(&mut chunk).await {
+            Ok(0) | Err(_) => return,
+            Ok(n) => body.extend_from_slice(&chunk[..n]),
+        }
+    }
+    if upstream.write_all(&body).await.is_err() {
+        return;
+    }
+    // Nothing more from the client goes up. No half-close: servers such as
+    // hyper drop the response when they see EOF; `Connection: close` ends it.
+    let (mut ur, _uw) = upstream.into_split();
+    let mut limited = (&mut ur).take(CONNECTION_CAP);
+    let _ = tokio::io::copy(&mut limited, &mut stream).await;
+    let _ = stream.shutdown().await;
 }
 
 /// Copies both ways, each direction capped at `CONNECTION_CAP` bytes.

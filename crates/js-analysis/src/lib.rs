@@ -11,7 +11,27 @@ use regex::Regex;
 use serde::Deserialize;
 
 pub use ast::{Facts, Literal, facts};
-pub use secrets::{RULES, Rule, RuleSet, SecretHit, entropy, fingerprint, line_of, mask};
+pub use secrets::{HITS_PER_TEXT, RULES, Rule, RuleSet, SecretHit, entropy, fingerprint, mask};
+
+/// Byte offset to 1-based line, by binary search over newline positions.
+/// Built once per text, so many lookups stay linear overall.
+pub struct LineIndex(Vec<usize>);
+
+impl LineIndex {
+    pub fn new(text: &str) -> Self {
+        Self(
+            text.bytes()
+                .enumerate()
+                .filter(|(_, b)| *b == b'\n')
+                .map(|(i, _)| i)
+                .collect(),
+        )
+    }
+
+    pub fn line(&self, offset: usize) -> usize {
+        self.0.partition_point(|&nl| nl < offset) + 1
+    }
+}
 
 /// Environment prefixes that bundlers publish to the browser.
 pub const PUBLIC_ENV_PREFIXES: [&str; 4] = ["VITE_", "NEXT_PUBLIC_", "EXPO_PUBLIC_", "REACT_APP_"];
@@ -26,10 +46,15 @@ pub struct Jwt {
     pub offset: usize,
 }
 
+/// Distinct JWTs in `text`, at most `HITS_PER_TEXT`.
 pub fn jwts(text: &str) -> Vec<Jwt> {
     let mut out: Vec<Jwt> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for m in JWT.iter().flat_map(|re| re.find_iter(text)) {
-        if out.iter().any(|j| j.token == m.as_str()) {
+        if out.len() >= HITS_PER_TEXT {
+            break;
+        }
+        if !seen.insert(m.as_str()) {
             continue;
         }
         let Some(payload) = m.as_str().split('.').nth(1) else {
@@ -105,11 +130,17 @@ static VERSIONS: LazyLock<Vec<(String, Regex)>> = LazyLock::new(|| {
         .unwrap_or_default()
 });
 
+/// Most (package, version) pairs taken from one text.
+pub const VERSIONS_PER_TEXT: usize = 20;
+
 /// (npm package, version) pairs announced in `text`.
 pub fn versions(text: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for (pkg, re) in VERSIONS.iter() {
         for c in re.captures_iter(text) {
+            if out.len() >= VERSIONS_PER_TEXT {
+                return out;
+            }
             if let Some(v) = c.get(1) {
                 let pair = (pkg.clone(), v.as_str().to_owned());
                 if !out.contains(&pair) {
@@ -124,15 +155,22 @@ pub fn versions(text: &str) -> Vec<(String, String)> {
 static ENDPOINT: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"^/(?:api|rest|graphql|auth|functions|trpc|v\d+)(?:/|$)").ok());
 
+/// Most endpoints or routes kept per script.
+pub const PATHS_PER_SCRIPT: usize = 500;
+
 /// API paths and absolute http(s) URLs among a script's literals.
 pub fn endpoints(facts: &Facts) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for l in &facts.literals {
         let v = l.value.trim();
         let hit = ENDPOINT.as_ref().is_some_and(|re| re.is_match(v))
             || ((v.starts_with("https://") || v.starts_with("http://")) && !v.contains(char::is_whitespace));
-        if hit && v.len() <= 512 && !out.iter().any(|o| o == v) {
+        if hit && v.len() <= 512 && seen.insert(v) {
             out.push(v.to_owned());
+            if out.len() >= PATHS_PER_SCRIPT {
+                break;
+            }
         }
     }
     out
@@ -141,14 +179,18 @@ pub fn endpoints(facts: &Facts) -> Vec<String> {
 /// Client-side routes from router config: `path: "/admin"`, without params.
 pub fn routes(facts: &Facts) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for l in &facts.literals {
         if l.key.as_deref() == Some("path")
             && l.value.starts_with('/')
             && !l.value.contains([':', '*', '?', ' '])
             && l.value.len() <= 200
-            && !out.contains(&l.value)
+            && seen.insert(l.value.as_str())
         {
             out.push(l.value.clone());
+            if out.len() >= PATHS_PER_SCRIPT {
+                break;
+            }
         }
     }
     out
@@ -233,6 +275,28 @@ mod tests {
         );
         assert_eq!(endpoints(&f), ["/api/notes", "https://api.example.com/v1/x"]);
         assert_eq!(routes(&f), ["/admin"]);
+    }
+
+    #[test]
+    fn line_index_matches_a_naive_count() {
+        let t = "a\nbb\n\nccc";
+        let idx = LineIndex::new(t);
+        for off in 0..=t.len() {
+            assert_eq!(idx.line(off), t[..off].matches('\n').count() + 1, "{off}");
+        }
+    }
+
+    #[test]
+    fn hostile_volumes_are_capped() {
+        let many: String = (0..1000)
+            .map(|i| format!("window.next={{version:\"1.0.{i}\"}};"))
+            .collect();
+        assert_eq!(versions(&many).len(), VERSIONS_PER_TEXT);
+        let long = format!("window.next={{version:\"1.0.0{}\"}}", "x".repeat(100));
+        assert!(
+            versions(&long).is_empty(),
+            "unbounded version strings are refused"
+        );
     }
 
     #[test]

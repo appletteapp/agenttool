@@ -21,7 +21,7 @@ pub mod proxy;
 pub use client::{Client, ClientBuilder, Error, Hop, Pace, Request, Response, connect_tcp};
 pub use dns::{Dns, DnsError, HickoryDns, OverlayDns, RecordKind, StaticDns};
 pub use ip::is_public;
-pub use policy::{Blocked, Policy, normalise_url};
+pub use policy::{Blocked, Policy, normalise_url, same_site};
 pub use reqwest::{
     Method, StatusCode,
     header::{self, HeaderMap, HeaderName, HeaderValue},

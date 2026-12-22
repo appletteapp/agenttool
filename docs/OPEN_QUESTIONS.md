@@ -43,6 +43,8 @@ Added by Claude Code. Ideas and gaps that belong to a later milestone.
 - [ ] DOM XSS sinks in bundles (catalog E). Every React bundle contains `innerHTML`, so this needs taint tracking to stay under the 5% false-positive bar. Planned with reflected XSS in M5.
 - [ ] A Chromium seccomp profile, derived and tested on a Docker host (M2 left Docker's default in place).
 - [ ] Feed router paths found in bundles back into the rendered crawl.
+- [ ] HMAC secret fingerprints with a server key (M4, with the crypto crate).
+- [ ] One Chromium per scan, or a seccomp profile that lets Chromium's own sandbox run, before test-account sessions (M5).
 - [ ] Google API keys are treated as public (Firebase, Maps). An unrestricted key can still be abused; an active, verified-only check could test its restrictions.
 - [ ] OWASP Top 10 references use the 2021 edition. Switch to 2025 once its category list is confirmed from owasp.org.
 - [ ] utoipa-generated OpenAPI and openapi-typescript types. M1 uses a hand-written `apps/web/src/lib/api.ts`.

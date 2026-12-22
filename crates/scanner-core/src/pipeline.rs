@@ -50,6 +50,9 @@ impl Event {
     }
 }
 
+/// Most findings one check may add to a report.
+pub const FINDINGS_PER_CHECK: usize = 50;
+
 #[async_trait]
 pub trait Progress: Send + Sync {
     async fn emit(&self, event: Event);
@@ -151,7 +154,8 @@ pub async fn run(
         }
         match result {
             Ok(found) => {
-                for f in found {
+                // A hostile site can't flood the report: most findings per check.
+                for f in found.into_iter().take(FINDINGS_PER_CHECK) {
                     progress
                         .emit(Event::Finding {
                             check_id: f.check_id.clone(),

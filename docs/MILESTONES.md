@@ -55,10 +55,10 @@ Builds: `safe-http` with the full SSRF suite; Postgres job queue; worker; SSE pr
 
 Builds: headless Chromium behind the egress proxy; crawl and network capture; oxc bundle parsing; secret rules for 80+ providers; JWT decoding; source maps; endpoint extraction; Supabase and Firebase config extraction; stack fingerprints and stack packs; CVE fingerprints with OSV.dev; passive parts of the Vibe-coded app audit.
 
-- [ ] On the Vite + Supabase fixture: `service_role` key, `VITE_` secret, source map and `dangerouslyAllowBrowser` all found
-- [ ] The clean twin produces no family A findings
-- [ ] A fixture page that calls `fetch('http://169.254.169.254')` cannot reach it
-- [ ] The stack is identified correctly on five fixture apps
+- [x] On the Vite + Supabase fixture: `service_role` key, `VITE_` secret, source map and `dangerouslyAllowBrowser` all found
+- [x] The clean twin produces no family A findings
+- [x] A fixture page that calls `fetch('http://169.254.169.254')` cannot reach it
+- [x] The stack is identified correctly on five fixture apps
 
 ### M3. Accounts, workspaces, verification, dashboard shell
 

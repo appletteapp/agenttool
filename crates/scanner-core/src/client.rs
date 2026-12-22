@@ -2,7 +2,10 @@
 //! then analyse what the browser received (docs/SPEC.md "Scan pipeline").
 //! Without a browser, scripts come from `<script src>` through safe-http.
 
-use std::sync::LazyLock;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::LazyLock,
+};
 
 use js_analysis::Facts;
 use regex::Regex;
@@ -13,6 +16,13 @@ use crate::{Event, Preset, Progress, ScanContext, same_site};
 
 /// Static script fetches per scan, when not rendering.
 const STATIC_SCRIPTS: usize = 20;
+/// Most scripts analysed per scan, inline and rendered included.
+const MAX_SCRIPTS: usize = 60;
+const SECRETS_PER_SCAN: usize = 200;
+const PATHS_PER_SCAN: usize = 1000;
+const VERSIONS_PER_SCAN: usize = 50;
+/// Each analysis step gives up after this long.
+const ANALYSIS_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
 const MAP_FETCHES: usize = 10;
 
 pub struct Script {
@@ -110,52 +120,66 @@ pub struct ClientSide {
 }
 
 /// Provider-rule secrets and JWTs in every script and page, each value once.
-fn find_secrets(cs: &mut ClientSide) {
-    let sources = cs
-        .scripts
+/// Linear in the input: one line index per text, hash lookups, capped hits.
+fn find_secrets(scripts: &[Script], html: &[(String, String)]) -> (Vec<FoundSecret>, Vec<FoundJwt>) {
+    let sources = scripts
         .iter()
         .map(|s| (s.url.as_str(), s.body.as_str(), Some(&s.facts)))
-        .chain(cs.html.iter().map(|(u, h)| (u.as_str(), h.as_str(), None)));
+        .chain(html.iter().map(|(u, h)| (u.as_str(), h.as_str(), None)));
     let mut secrets: Vec<FoundSecret> = Vec::new();
     let mut jwts: Vec<FoundJwt> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
     for (url, text, facts) in sources {
-        let at = |offset: usize| {
-            format!(
-                "{}, line {}",
-                crate::strip_query(url),
-                js_analysis::line_of(text, offset)
-            )
-        };
-        for hit in js_analysis::RULES.scan(text) {
-            if secrets.iter().any(|s| s.value == hit.value) {
-                continue;
-            }
-            let key = facts.and_then(|f| {
+        if secrets.len() >= SECRETS_PER_SCAN && jwts.len() >= SECRETS_PER_SCAN {
+            break;
+        }
+        let lines = js_analysis::LineIndex::new(text);
+        let at = |offset: usize| format!("{}, line {}", crate::strip_query(url), lines.line(offset));
+        let keys: HashMap<&str, &str> = facts
+            .map(|f| {
                 f.literals
                     .iter()
-                    .find(|l| l.value.contains(&hit.value))
-                    .and_then(|l| l.key.clone())
-            });
+                    .filter_map(|l| Some((l.value.as_str(), l.key.as_deref()?)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for hit in js_analysis::RULES.scan(text) {
+            if secrets.len() >= SECRETS_PER_SCAN || !seen.insert(hit.value.clone()) {
+                continue;
+            }
             secrets.push(FoundSecret {
                 rule_id: hit.rule().id.clone(),
                 provider: hit.rule().provider.clone(),
                 location: at(hit.offset),
+                key: keys.get(hit.value.as_str()).map(|k| (*k).to_owned()),
                 value: hit.value,
-                key,
             });
         }
         for j in js_analysis::jwts(text) {
-            if !jwts.iter().any(|x| x.token == j.token) {
-                jwts.push(FoundJwt {
-                    location: at(j.offset),
-                    token: j.token,
-                    claims: j.claims,
-                });
+            if jwts.len() >= SECRETS_PER_SCAN || !seen.insert(j.token.clone()) {
+                continue;
             }
+            jwts.push(FoundJwt {
+                location: at(j.offset),
+                token: j.token,
+                claims: j.claims,
+            });
         }
     }
-    cs.secrets = secrets;
-    cs.jwts = jwts;
+    (secrets, jwts)
+}
+
+/// Runs CPU-heavy analysis on the blocking pool with a deadline, so hostile
+/// input can't stall the async threads or the scan.
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    match tokio::time::timeout(ANALYSIS_DEADLINE, tokio::task::spawn_blocking(f)).await {
+        Ok(Ok(v)) => Some(v),
+        Ok(Err(_)) => None,
+        Err(_) => {
+            tracing::warn!("analysis hit its deadline");
+            None
+        }
+    }
 }
 
 static SCRIPT_TAG: LazyLock<Option<Regex>> =
@@ -204,21 +228,61 @@ fn scripts_in(page_url: &Url, html: &str) -> (Vec<Url>, Vec<String>) {
     (urls, inline)
 }
 
-fn analyse_text(url: String, body: String) -> Script {
-    let facts = js_analysis::facts(&body);
-    Script { url, body, facts }
+/// Parses every script. `js_analysis::facts` guards against deep nesting and
+/// runs oxc on a large-stack thread.
+fn analyse_all(raw: Vec<(String, String)>) -> Vec<Script> {
+    raw.into_iter()
+        .map(|(url, body)| {
+            let facts = js_analysis::facts(&body);
+            Script { url, body, facts }
+        })
+        .collect()
 }
 
-/// Runs oxc off the async threads: big bundles take a while to parse.
-async fn analyse(url: String, body: String) -> Script {
-    let fallback = (url.clone(), body.clone());
-    tokio::task::spawn_blocking(move || analyse_text(url, body))
-        .await
-        .unwrap_or_else(|_| Script {
-            url: fallback.0,
-            body: fallback.1,
-            facts: Facts::default(),
-        })
+struct Derived {
+    endpoints: Vec<String>,
+    routes: Vec<String>,
+    versions: Vec<(String, String)>,
+    secrets: Vec<FoundSecret>,
+    jwts: Vec<FoundJwt>,
+}
+
+fn derive(scripts: &[Script], html: &[(String, String)]) -> Derived {
+    let mut endpoints = Vec::new();
+    let mut routes = Vec::new();
+    let mut seen = HashSet::new();
+    for s in scripts {
+        for e in js_analysis::endpoints(&s.facts) {
+            if endpoints.len() < PATHS_PER_SCAN && seen.insert(e.clone()) {
+                endpoints.push(e);
+            }
+        }
+        for r in js_analysis::routes(&s.facts) {
+            if routes.len() < PATHS_PER_SCAN && seen.insert(r.clone()) {
+                routes.push(r);
+            }
+        }
+    }
+    let mut versions = Vec::new();
+    let texts = scripts
+        .iter()
+        .map(|s| s.body.as_str())
+        .chain(html.iter().map(|(_, h)| h.as_str()));
+    for t in texts {
+        for v in js_analysis::versions(t) {
+            if versions.len() < VERSIONS_PER_SCAN && !versions.contains(&v) {
+                versions.push(v);
+            }
+        }
+    }
+    let (secrets, jwts) = find_secrets(scripts, html);
+    Derived {
+        endpoints,
+        routes,
+        versions,
+        secrets,
+        jwts,
+    }
 }
 
 /// Stages 3 and 4. Never fails the scan: a browser problem falls back to
@@ -253,7 +317,20 @@ pub async fn client_side(
                 for p in cap.pages {
                     cs.html.push((p.url, p.html));
                 }
-                raw_scripts.extend(cap.scripts.into_iter().map(|s| (s.url, s.body)));
+                // First-party scripts only: a third party's code (CDNs,
+                // analytics, or a host the page chose) isn't the target's.
+                let home = ctx.home.url.host_str().unwrap_or_default().to_owned();
+                raw_scripts.extend(
+                    cap.scripts
+                        .into_iter()
+                        .filter(|s| {
+                            Url::parse(&s.url)
+                                .ok()
+                                .and_then(|u| u.host_str().map(|h| same_site(h, &home)))
+                                .unwrap_or(false)
+                        })
+                        .map(|s| (s.url, s.body)),
+                );
                 cs.requests = cap.requests;
                 cs.storage = cap.storage;
                 cs.websockets = cap.websockets;
@@ -276,24 +353,26 @@ pub async fn client_side(
     progress.emit(Event::stage("analyse", "started", None)).await;
     // Inline scripts from every page; external ones fetched unless the browser got them.
     let mut to_fetch: Vec<Url> = Vec::new();
-    for (page_url, html) in cs.html.clone() {
-        let Ok(pu) = Url::parse(&page_url) else { continue };
-        let (urls, inline) = scripts_in(&pu, &html);
+    let mut have_url: HashSet<String> = raw_scripts.iter().map(|(u, _)| u.clone()).collect();
+    let mut have_body: HashSet<String> = raw_scripts.iter().map(|(_, b)| b.clone()).collect();
+    for (page_url, html) in &cs.html {
+        let Ok(pu) = Url::parse(page_url) else { continue };
+        let (urls, inline) = scripts_in(&pu, html);
         for (i, body) in inline.into_iter().enumerate() {
-            if !raw_scripts.iter().any(|(_, b)| *b == body) {
-                raw_scripts.push((
-                    format!("{}#inline-{}", crate::strip_query(&page_url), i + 1),
-                    body,
-                ));
+            if raw_scripts.len() < MAX_SCRIPTS && have_body.insert(body.clone()) {
+                raw_scripts.push((format!("{}#inline-{}", crate::strip_query(page_url), i + 1), body));
             }
         }
         for u in urls {
-            if !raw_scripts.iter().any(|(s, _)| *s == u.as_str()) && !to_fetch.contains(&u) {
+            if have_url.insert(u.to_string()) {
                 to_fetch.push(u);
             }
         }
     }
     for u in to_fetch.into_iter().take(STATIC_SCRIPTS) {
+        if raw_scripts.len() >= MAX_SCRIPTS {
+            break;
+        }
         if let Ok(p) = ctx.http.get(u.clone(), safe_http::ASSET_CAP).await
             && p.status == 200
             && !p.is_html()
@@ -301,9 +380,10 @@ pub async fn client_side(
             raw_scripts.push((u.to_string(), p.body));
         }
     }
-    for (url, body) in raw_scripts {
-        cs.scripts.push(analyse(url, body).await);
-    }
+    raw_scripts.truncate(MAX_SCRIPTS);
+    cs.scripts = blocking(move || analyse_all(raw_scripts))
+        .await
+        .unwrap_or_default();
 
     // Public source maps of first-party scripts.
     let mut fetched = 0;
@@ -344,32 +424,25 @@ pub async fn client_side(
         }
     }
 
-    for s in &cs.scripts {
-        for e in js_analysis::endpoints(&s.facts) {
-            if !cs.endpoints.contains(&e) {
-                cs.endpoints.push(e);
-            }
-        }
-        for r in js_analysis::routes(&s.facts) {
-            if !cs.routes.contains(&r) {
-                cs.routes.push(r);
-            }
-        }
+    // Moved out and back so the blocking task can own them.
+    let scripts = std::mem::take(&mut cs.scripts);
+    let html = std::mem::take(&mut cs.html);
+    let (scripts, html, derived) = blocking(move || {
+        let d = derive(&scripts, &html);
+        (scripts, html, Some(d))
+    })
+    .await
+    .unwrap_or_default();
+    cs.scripts = scripts;
+    cs.html = html;
+    if let Some(d) = derived {
+        cs.endpoints = d.endpoints;
+        cs.routes = d.routes;
+        cs.versions = d.versions;
+        cs.secrets = d.secrets;
+        cs.jwts = d.jwts;
     }
-    let texts = cs
-        .scripts
-        .iter()
-        .map(|s| s.body.as_str())
-        .chain(cs.html.iter().map(|(_, h)| h.as_str()));
-    for t in texts {
-        for v in js_analysis::versions(t) {
-            if !cs.versions.contains(&v) {
-                cs.versions.push(v);
-            }
-        }
-    }
-    find_secrets(&mut cs);
-    cs.supabase = supabase_config(&cs.scripts);
+    cs.supabase = supabase_config(&cs.scripts, ctx.home.url.host_str().unwrap_or_default());
     cs.firebase = firebase_config(&cs.scripts);
     cs.stack = fingerprint(ctx, &cs);
     let detail = format!(
@@ -391,26 +464,43 @@ pub async fn client_side(
 }
 
 static SUPABASE_HOST: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r"^https://[a-z0-9]{20}\.supabase\.co/?$").ok());
+    LazyLock::new(|| Regex::new(r"^https://([a-z0-9]{20})\.supabase\.co/?$").ok());
 
-fn supabase_config(scripts: &[Script]) -> Option<SupabaseConfig> {
+/// A Supabase project the scanner may call: a hosted project
+/// (`https://<ref>.supabase.co`, and the anon key's `ref` claim must name it)
+/// or one served from the target's own site (self-hosted). A bundle can't
+/// point the scanner at an arbitrary host (security review M2, finding 6).
+fn supabase_config(scripts: &[Script], target_host: &str) -> Option<SupabaseConfig> {
     for s in scripts {
+        let anon = js_analysis::jwts(&s.body)
+            .into_iter()
+            .find(|j| j.role() == Some("anon"));
         let url = s.facts.literals.iter().find_map(|l| {
             let named = l
                 .key
                 .as_deref()
                 .is_some_and(|k| k.to_ascii_uppercase().ends_with("SUPABASE_URL"));
-            let shaped = SUPABASE_HOST.as_ref().is_some_and(|re| re.is_match(&l.value));
-            (named || shaped).then(|| Url::parse(&l.value).ok()).flatten()
+            let hosted_ref = SUPABASE_HOST
+                .as_ref()
+                .and_then(|re| re.captures(&l.value))
+                .and_then(|c| c.get(1))
+                .map(|m| m.as_str().to_owned());
+            let url = Url::parse(&l.value).ok()?;
+            match hosted_ref {
+                Some(r) => {
+                    let claimed = anon
+                        .as_ref()
+                        .and_then(|j| j.claims.get("ref"))
+                        .and_then(|v| v.as_str());
+                    (claimed.is_none() || claimed == Some(r.as_str())).then_some(url)
+                }
+                None => (named && url.host_str().is_some_and(|h| same_site(h, target_host))).then_some(url),
+            }
         });
         let Some(url) = url else { continue };
-        let anon_key = js_analysis::jwts(&s.body)
-            .into_iter()
-            .find(|j| j.role() == Some("anon"))
-            .map(|j| j.token);
         return Some(SupabaseConfig {
             url,
-            anon_key,
+            anon_key: anon.map(|j| j.token),
             found_in: s.url.clone(),
         });
     }
@@ -557,6 +647,42 @@ mod tests {
             assert_eq!(c.rule.html.is_some(), c.html.is_some(), "{}", c.rule.name);
             assert_eq!(c.rule.script.is_some(), c.script.is_some(), "{}", c.rule.name);
         }
+    }
+
+    fn script(body: &str) -> Script {
+        Script {
+            url: "https://app.example/a.js".into(),
+            body: body.into(),
+            facts: js_analysis::facts(body),
+        }
+    }
+
+    fn anon_jwt(project_ref: &str) -> String {
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+        let p = URL_SAFE_NO_PAD.encode(format!(r#"{{"role":"anon","ref":"{project_ref}"}}"#));
+        format!("eyJhbGciOiJIUzI1NiJ9.{p}.c2lnbmF0dXJlLW5vdC1yZWFs")
+    }
+
+    #[test]
+    fn supabase_config_only_accepts_hosted_projects_or_the_target_site() {
+        let r = "abcdefghijklmnopqrst";
+        let hosted = script(&format!(
+            "const e={{VITE_SUPABASE_URL:\"https://{r}.supabase.co\",k:\"{}\"}}",
+            anon_jwt(r)
+        ));
+        assert!(supabase_config(&[hosted], "app.example").is_some());
+        // The anon key's ref must name the same project.
+        let mismatch = script(&format!(
+            "const e={{VITE_SUPABASE_URL:\"https://{r}.supabase.co\",k:\"{}\"}}",
+            anon_jwt("zzzzzzzzzzzzzzzzzzzz")
+        ));
+        assert!(supabase_config(&[mismatch], "app.example").is_none());
+        // A bundle can't point the scanner at an arbitrary host.
+        let elsewhere = script("const e={VITE_SUPABASE_URL:\"http://third-party.example:8080\"}");
+        assert!(supabase_config(&[elsewhere], "app.example").is_none());
+        // Self-hosted on the target's own site is fine.
+        let own = script("const e={VITE_SUPABASE_URL:\"https://www.app.example\"}");
+        assert!(supabase_config(&[own], "app.example").is_some());
     }
 
     #[test]

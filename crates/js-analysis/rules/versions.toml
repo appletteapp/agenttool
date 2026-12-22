@@ -1,25 +1,26 @@
 # Library version banners found in delivered JavaScript or HTML. Heuristics:
 # each pattern is checked against a fixture in src/lib.rs tests. Versions feed
 # the OSV.dev lookup (ecosystem "npm"). Kept as data so they update without code.
+# Version captures are length-bounded: they're sent to OSV.dev.
 
 [[versions]]
 package = "next"
 # Next.js's client sets window.next = { version, ... }.
-regex = '''window\.next\s*=\s*\{\s*version\s*:\s*["'](\d+\.\d+\.\d+[\w.-]*)["']'''
+regex = '''window\.next\s*=\s*\{\s*version\s*:\s*["'](\d{1,4}\.\d{1,4}\.\d{1,4}[\w.-]{0,24})["']'''
 
 [[versions]]
 package = "react-dom"
 # React DOM registers with DevTools: {bundleType:0,version:"x",rendererPackageName:"react-dom"}.
-regex = '''version\s*:\s*["'](\d+\.\d+\.\d+[\w.-]*)["']\s*,\s*rendererPackageName\s*:\s*["']react-dom["']'''
+regex = '''version\s*:\s*["'](\d{1,4}\.\d{1,4}\.\d{1,4}[\w.-]{0,24})["']\s*,\s*rendererPackageName\s*:\s*["']react-dom["']'''
 
 [[versions]]
 package = "jquery"
-regex = '''/\*!\s*jQuery v(\d+\.\d+\.\d+)'''
+regex = '''/\*!\s*jQuery v(\d{1,4}\.\d{1,4}\.\d{1,4})'''
 
 [[versions]]
 package = "bootstrap"
-regex = '''Bootstrap v(\d+\.\d+\.\d+)'''
+regex = '''Bootstrap v(\d{1,4}\.\d{1,4}\.\d{1,4})'''
 
 [[versions]]
 package = "@angular/core"
-regex = '''ng-version=["'](\d+\.\d+\.\d+[\w.-]*)["']'''
+regex = '''ng-version=["'](\d{1,4}\.\d{1,4}\.\d{1,4}[\w.-]{0,24})["']'''

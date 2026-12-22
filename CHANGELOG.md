@@ -20,6 +20,16 @@
 - Each Chromium launch gets its own profile directory, removed on drop. chromiumoxide's default shared directory made two browsers collide.
 - A remote Chromium's DevTools address is looked up by our own code, so chromiumoxide's built-in HTTP client is never used.
 
+### Fixed from the M2 security review
+- **Critical: deeply nested JavaScript could abort the worker.** oxc recurses without a limit, and an 8 KB script of nested brackets overflowed the stack, which kills the process. A linear pre-check now sends deep nesting and long operator chains to the text fallback, and oxc runs on its own 64 MB-stack thread. Tested with 200,000 levels of brackets, arrows, ternaries, `+` and `!`.
+- **High: hostile bundles made analysis quadratic.** There is now one line index per text, hash-set dedupe, and a lookup table for secret keys. Caps apply at each level: 200 hits per text and per scan, 50,000 literals per script, 60 scripts per scan, 50 versions, and 50 findings per check. Analysis runs on the blocking pool with a 60-second deadline.
+- **High: the rendered crawl could follow a redirect or script navigation to another site,** which bypassed opt-outs and attributed another site's findings to the target. Off-site documents are refused at the Fetch gate, off-site final URLs are dropped, and only first-party scripts are analysed.
+- **High: some browser traffic wasn't paced.** Service workers and shared workers are disabled before any page script runs. Site isolation is off, so cross-site frames stay under the page's gate. WebSockets are capped at 5 per document and each one costs budget, and the page is closed when the cap or the budget is hit. Tests show that dedicated workers' requests go through the gate.
+- **Medium: memory.** Script bodies are skipped above 5 MB before they cross CDP, the DOM is read through `outerHTML.slice` (2 M characters), and URLs and console lines are capped at 2 KB.
+- **Medium: the Supabase settings call** only goes to `https://<ref>.supabase.co` when the anon key's `ref` matches, or to the target's own site.
+- **Low:** the egress proxy forwards one request per plain-HTTP connection (no reuse toward another host), refuses chunked and oversized bodies, keeps IPv6 brackets, and times out slow request heads. Connections are capped at 256. Source-map evidence drops query strings. Masks show 4+4 characters only for values of 32+ characters, and 2+2 from 16. Version strings sent to OSV.dev are length-bounded.
+- **Hardening:** the worker relaunches a dead Chromium. Release builds warn when Chromium runs inside the worker. The Compose Chromium flags match local launches. The nft rules gain an `input` chain and the remaining special ranges.
+
 ## M1. Paste a URL, get a passive report (unreleased)
 
 ### Added

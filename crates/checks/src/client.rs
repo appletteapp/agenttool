@@ -6,7 +6,7 @@
 //! service_role JWT, then a provider rule, then a vector-DB name, then the
 //! env prefix. Values only ever appear masked (first 4 and last 4).
 
-use std::sync::LazyLock;
+use std::{collections::HashSet, sync::LazyLock};
 
 use js_analysis::{fingerprint, mask, secret_looking};
 use regex::Regex;
@@ -18,9 +18,58 @@ use crate::util::{A05_MISCONFIG, A07_AUTH, passive_check};
 pub const A06_COMPONENTS: &str = "A06:2021 Vulnerable and Outdated Components";
 pub const LLM08_VECTORS: &str = "LLM08:2025 Vector and Embedding Weaknesses";
 
+/// Secret values and JWTs already found, for constant-time lookups.
+struct Known<'a> {
+    claimed: HashSet<&'a str>,
+    anon: HashSet<&'a str>,
+}
+
+impl<'a> Known<'a> {
+    fn new(cs: &'a ClientSide) -> Self {
+        Self {
+            claimed: cs
+                .secrets
+                .iter()
+                .map(|s| s.value.as_str())
+                .chain(cs.jwts.iter().map(|j| j.token.as_str()))
+                .collect(),
+            anon: cs
+                .jwts
+                .iter()
+                .filter(|j| j.role() == Some("anon"))
+                .map(|j| j.token.as_str())
+                .collect(),
+        }
+    }
+
+    /// JWTs inside a value (a literal can wrap one, as in "Bearer eyJ…").
+    fn tokens_in(value: &str) -> Vec<String> {
+        if value.contains("eyJ") {
+            js_analysis::jwts(value).into_iter().map(|j| j.token).collect()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Values another, more specific check already reports.
+    fn claimed(&self, value: &str) -> bool {
+        self.claimed.contains(value)
+            || Self::tokens_in(value)
+                .iter()
+                .any(|t| self.claimed.contains(t.as_str()))
+    }
+
+    fn anon(&self, value: &str) -> bool {
+        self.anon.contains(value)
+            || Self::tokens_in(value)
+                .iter()
+                .any(|t| self.anon.contains(t.as_str()))
+    }
+}
+
 /// Public by design (docs/PLAN.md section 8 revisions): anon JWTs, publishable
 /// keys, Firebase and other browser API keys, and names that say so.
-fn public_by_design(key: Option<&str>, value: &str, cs: &ClientSide) -> bool {
+fn public_by_design(key: Option<&str>, value: &str, known: &Known<'_>) -> bool {
     let key = key.unwrap_or_default().to_ascii_uppercase();
     let named_public = [
         "PUBLISHABLE",
@@ -37,15 +86,7 @@ fn public_by_design(key: Option<&str>, value: &str, cs: &ClientSide) -> bool {
         || value.starts_with("pk_live_")
         || value.starts_with("pk_test_")
         || value.starts_with("AIza")
-        || cs
-            .jwts
-            .iter()
-            .any(|j| value.contains(&j.token) && j.role() == Some("anon"))
-}
-
-/// Values another, more specific check already reports.
-fn claimed(value: &str, cs: &ClientSide) -> bool {
-    cs.secrets.iter().any(|s| value.contains(&s.value)) || cs.jwts.iter().any(|j| value.contains(&j.token))
+        || known.anon(value)
 }
 
 fn secret_evidence(value: &str, key: Option<&str>, location: &str, rule: Option<&str>) -> String {
@@ -64,10 +105,11 @@ passive_check!(ClientSecrets, "secrets.client_secrets", Secrets, Critical);
 impl ClientSecrets {
     async fn scan(&self, ctx: &ScanContext) -> Result<Vec<Finding>, CheckError> {
         let cs = &ctx.client;
+        let known = Known::new(cs);
         Ok(cs
             .secrets
             .iter()
-            .filter(|s| !public_by_design(s.key.as_deref(), &s.value, cs))
+            .filter(|s| !public_by_design(s.key.as_deref(), &s.value, &known))
             .map(|s| {
                 Finding::new(
                     self,
@@ -145,7 +187,9 @@ passive_check!(PublicEnvPrefix, "secrets.public_env_prefix", Secrets, High);
 impl PublicEnvPrefix {
     async fn scan(&self, ctx: &ScanContext) -> Result<Vec<Finding>, CheckError> {
         let cs = &ctx.client;
+        let known = Known::new(cs);
         let mut out: Vec<Finding> = Vec::new();
+        let mut seen = HashSet::new();
         for s in &cs.scripts {
             for l in &s.facts.literals {
                 let Some(key) = l.key.as_deref() else { continue };
@@ -153,17 +197,14 @@ impl PublicEnvPrefix {
                     continue;
                 };
                 if !secret_looking(&l.value)
-                    || public_by_design(Some(key), &l.value, cs)
-                    || claimed(&l.value, cs)
+                    || public_by_design(Some(key), &l.value, &known)
+                    || known.claimed(&l.value)
                     || vector_key_name(key)
+                    || !seen.insert(l.value.as_str())
                 {
                     continue;
                 }
-                let location = format!(
-                    "{}, line {}",
-                    scanner_core::strip_query(&s.url),
-                    js_analysis::line_of(&s.body, l.offset)
-                );
+                let location = format!("{}, line {}", scanner_core::strip_query(&s.url), l.line);
                 let f = Finding::new(self, format!("Secret-looking value in {key}"), &location)
                     .dedupe_on(&fingerprint(&l.value))
                     .confidence(Confidence::Likely)
@@ -179,9 +220,7 @@ impl PublicEnvPrefix {
                         "If it's a secret, rotate it and move it to a server-only variable (without {prefix}). \
                          If it's meant to be public, mark this finding as a false positive."
                     ));
-                if !out.iter().any(|o| o.dedupe_key == f.dedupe_key) {
-                    out.push(f);
-                }
+                out.push(f);
             }
         }
         Ok(out)
@@ -211,8 +250,8 @@ impl SourceMaps {
                 let shown: Vec<&str> = m.sources.iter().take(20).map(String::as_str).collect();
                 let mut evidence = format!(
                     "Map: {}\nFor script: {}\nOriginal files ({}): {}\n",
-                    m.map_url,
-                    m.script_url,
+                    scanner_core::strip_query(&m.map_url),
+                    scanner_core::strip_query(&m.script_url),
                     m.sources.len(),
                     shown.join(", ")
                 );
@@ -456,11 +495,7 @@ impl VectorDbCredentials {
                 if !vector_key_name(key) || !secret_looking(&l.value) {
                     continue;
                 }
-                let location = format!(
-                    "{}, line {}",
-                    scanner_core::strip_query(&s.url),
-                    js_analysis::line_of(&s.body, l.offset)
-                );
+                let location = format!("{}, line {}", scanner_core::strip_query(&s.url), l.line);
                 let mut evidence = secret_evidence(&l.value, Some(key), &location, None);
                 if let Some(h) = &host {
                     evidence.push_str(&format!("Index host: {h}\n"));
