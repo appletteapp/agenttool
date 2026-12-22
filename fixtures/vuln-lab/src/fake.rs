@@ -22,6 +22,13 @@ pub fn stripe_live_key() -> String {
     join(&["sk_", "live_"], 40)
 }
 
+pub fn database_url() -> String {
+    format!(
+        "postgres://shop:{}@db.internal:5432/shop",
+        join(&["fixture-", "pw-"], 24)
+    )
+}
+
 pub fn aws_access_key_id() -> String {
     join(&["AK", "IA"], 20).to_uppercase()
 }

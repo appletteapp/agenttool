@@ -44,8 +44,9 @@ async fn products() -> Json<serde_json::Value> {
 
 async fn env_file() -> impl IntoResponse {
     let body = format!(
-        "NODE_ENV=production\nDATABASE_URL=postgres://shop:hunter2@db.internal:5432/shop\n\
+        "NODE_ENV=production\nDATABASE_URL={}\n\
          STRIPE_SECRET_KEY={}\nOPENAI_API_KEY={}\nAWS_ACCESS_KEY_ID={}\n",
+        fake::database_url(),
         fake::stripe_live_key(),
         fake::openai_key(),
         fake::aws_access_key_id()

@@ -18,6 +18,9 @@ services:
       test: ["CMD-SHELL", "pg_isready -U sealant -d sealant"]
       interval: 5s
       retries: 10
+    mem_limit: 1g
+    cpus: 1.0
+    pids_limit: 256
 
   api:
     build: { context: .., dockerfile: deploy/rust.Dockerfile, args: { BIN: api } }
@@ -30,6 +33,9 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 256
 
   worker:
     build: { context: .., dockerfile: deploy/rust.Dockerfile, args: { BIN: worker } }
@@ -37,10 +43,13 @@ services:
       RUST_LOG: info
     depends_on:
       postgres: { condition: service_healthy }
-    networks: [db, scan]
+    networks: [db, scan, ai]
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
+    mem_limit: 1g
+    cpus: 2.0
+    pids_limit: 512
 
   chromium:
     # Internal network only: no route out until the M2 egress proxy exists.
@@ -69,12 +78,22 @@ services:
     image: ollama/ollama:0.40.25
     profiles: [ollama]
     volumes: [ollama:/root/.ollama]
-    networks: [scan]
+    # Own network shared only with the worker: Chromium renders hostile pages
+    # and must never reach Ollama's unauthenticated API.
+    networks: [ai]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 8g
+    cpus: 4.0
+    pids_limit: 512
 
 networks:
   edge: {}
   db: { internal: true }
   scan: { internal: true }
+  ai: { internal: true }
 
 volumes:
   pgdata: {}
