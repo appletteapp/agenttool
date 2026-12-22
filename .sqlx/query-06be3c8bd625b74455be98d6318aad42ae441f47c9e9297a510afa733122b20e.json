@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "insert into email_tokens (id, purpose, token_hash, email, password_hash, browser_hash, expires_at)\n         values ($1, $2, $3, $4, $5, $6, now() + make_interval(mins => $7))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Bytea",
+        "Text",
+        "Text",
+        "Bytea",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "06be3c8bd625b74455be98d6318aad42ae441f47c9e9297a510afa733122b20e"
+}

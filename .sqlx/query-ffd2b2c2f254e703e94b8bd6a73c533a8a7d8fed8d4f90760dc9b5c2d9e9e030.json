@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "select sealant_set_password($1, 'sealant-test-only')",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "sealant_set_password",
+        "type_info": "Void",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "ffd2b2c2f254e703e94b8bd6a73c533a8a7d8fed8d4f90760dc9b5c2d9e9e030"
+}

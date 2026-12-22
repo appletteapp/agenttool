@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "insert into jobs (kind, domain_id)\n         select 'verify', d.id from domains d\n         where d.id = $1 and d.workspace_id = $2\n           and not exists (select 1 from jobs j where j.domain_id = d.id and j.run_after > now() - interval '1 minute')\n         on conflict (domain_id) where status in ('queued', 'running') do nothing",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e318301644a6a3369095f7642be529bb28f501d9a160de7ec7d6ae0db28adcea"
+}

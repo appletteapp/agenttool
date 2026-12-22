@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "insert into sessions (id, user_id, token_hash, csrf_token, mfa_pending, ip_prefix, user_agent, expires_at)\n         values ($1, $2, $3, $4, $5, $6, $7,\n                 case when $5 then now() + make_interval(mins => $9) else now() + make_interval(days => $8) end)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Bytea",
+        "Text",
+        "Bool",
+        "Text",
+        "Text",
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "48dc147fb733cb809824a0ec991de1469aedecb90d32d8fb075e528dd3d77025"
+}

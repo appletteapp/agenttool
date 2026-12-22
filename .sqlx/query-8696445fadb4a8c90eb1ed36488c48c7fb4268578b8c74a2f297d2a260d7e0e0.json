@@ -1,0 +1,45 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "select current_user as \"user!\", rolsuper as \"rolsuper!\", rolbypassrls as \"rolbypassrls!\" from pg_roles where rolname = current_user",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user!",
+        "type_info": "Name",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "rolsuper!",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "pg_roles",
+            "name": "rolsuper"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "rolbypassrls!",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "pg_roles",
+            "name": "rolbypassrls"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null,
+      true,
+      true
+    ]
+  },
+  "hash": "8696445fadb4a8c90eb1ed36488c48c7fb4268578b8c74a2f297d2a260d7e0e0"
+}
