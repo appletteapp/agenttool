@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "insert into scan_events (scan_id, kind, data) values ($1, 'cancelled', '{\"kind\":\"cancelled\"}')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "fc7917c0ad7dccddf22fa8b56fb807e046d53d07a39ba449a496ea71f98a5864"
+}

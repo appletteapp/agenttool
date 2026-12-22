@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "delete from guest_sessions where expires_at < now()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "d8a6d6eae70d7aa76bd9186463d2385151617d0c6f32f48607ad5bcb1e94a43d"
+}

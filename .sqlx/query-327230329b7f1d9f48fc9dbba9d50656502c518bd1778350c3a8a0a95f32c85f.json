@@ -1,0 +1,46 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "select\n            count(*) filter (where guest_session_id = $1 and created_at > now() - interval '24 hours') as \"guest!\",\n            count(*) filter (where ip_prefix = $2 and guest_session_id is not null\n                             and created_at > now() - interval '24 hours') as \"ip!\",\n            count(*) filter (where target_host = $3 and not verified\n                             and created_at > now() - interval '24 hours') as \"host_day!\",\n            count(*) filter (where target_host = $3 and status in ('queued', 'running')) as \"host_running!\"\n           from scans\n           where guest_session_id = $1 or ip_prefix = $2 or target_host = $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "guest!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "ip!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "host_day!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "host_running!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "327230329b7f1d9f48fc9dbba9d50656502c518bd1778350c3a8a0a95f32c85f"
+}

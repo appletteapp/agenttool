@@ -5,11 +5,24 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Debug builds only (safe-http refuses to compile it in release): scan the
+# vuln-lab fixtures on 127.0.0.1 when SEALANT_VULN_LAB is set.
+vuln-lab = ["safe-http/vuln-lab", "dep:vuln-lab"]
+
 [lints]
 workspace = true
 
 [dependencies]
 anyhow = "1.0.105"
-tokio = { version = "1.55.0", features = ["macros", "rt-multi-thread", "signal"] }
+async-trait = "0.1"
+checks = { path = "../checks" }
+db = { path = "../db" }
+safe-http = { path = "../safe-http" }
+scanner-core = { path = "../scanner-core" }
+serde_json = "1.0.157"
+telemetry = { path = "../telemetry" }
+tokio = { version = "1.55.0", features = ["macros", "rt-multi-thread", "signal", "time", "sync"] }
 tracing = "0.1.45"
-tracing-subscriber = { version = "0.3.24", features = ["env-filter", "json"] }
+uuid = { version = "1.29.3", features = ["v7"] }
+vuln-lab = { path = "../../fixtures/vuln-lab", optional = true }

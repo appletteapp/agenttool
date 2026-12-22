@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "update scans set status = 'cancelled' where id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0ae03359e707e159daf7f6cc15c8bc6cc6e09fee670cb38563a1b7883e38bc29"
+}

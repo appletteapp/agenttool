@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "insert into scan_events (scan_id, kind, data) values ($1, 'stage', '{\"stage\":\"intake\",\"state\":\"done\"}')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3cec62ec5bb18d7bfca1cd4eefb7c17d9d8c3836217d8e9353216ad22bb3d194"
+}
