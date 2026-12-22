@@ -48,4 +48,7 @@ Added by Claude Code. Ideas and gaps that belong to a later milestone.
 - [ ] Google API keys are treated as public (Firebase, Maps). An unrestricted key can still be abused; an active, verified-only check could test its restrictions.
 - [ ] OWASP Top 10 references use the 2021 edition. Switch to 2025 once its category list is confirmed from owasp.org.
 - [ ] utoipa-generated OpenAPI and openapi-typescript types. M1 uses a hand-written `apps/web/src/lib/api.ts`.
-- [ ] Guest "Save this report" opens sign-up once accounts exist (M3). Until then the report shows when it will be deleted.
+- [x] Guest "Save this report" opens sign-up once accounts exist (M3). Done in M3.
+- [ ] A QR code for TOTP setup (M3 shows the setup key and an otpauth:// link).
+- [ ] Finding status changes (fixed, accepted risk, false positive) and per-workspace finding tracks, with M7's monitors and scan comparison.
+- [ ] A dedicated `sealant_app` login role in production, instead of `SET ROLE` from one login role.

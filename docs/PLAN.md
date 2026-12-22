@@ -425,3 +425,20 @@ Still open for M3 and later:
   - Resend tracking is off.
 - **Plan limits from docs/PLANS.md:** Free gets 15 scans a month, 1 verified domain, Quick check plus the Vibe-coded audit, and 30 days of history.
 - **TOTP secrets** are encrypted with the user id as associated data.
+
+## 11. M3 outcome and M4 carry-over
+
+Built as planned in section 10 and its revisions, with these changes:
+
+- **Sign-up creates the account on the emailed link,** with the password hash carried in the one-time token. Accounts never exist with an unverified email, so there is no unverified account for anyone to take over. The "whoever proves the address wins" rule reduces to: OAuth links to an existing account only when the provider says the email is verified.
+- **Own sessions table instead of tower-sessions,** for revocable, listable sessions and the 2FA-pending state (decided in section 10).
+- **Row-level security via `SET ROLE` on two pools** of one login role, instead of separate login roles. A dedicated `sealant_app` login role is a deployment option. Migrations must run as a role that can create a BYPASSRLS role (a superuser), or the roles must be created beforehand.
+- **Finding status changes** (fixed, accepted risk, false positive) and `finding_tracks` move to M7, with monitoring and scan comparison, where they're first needed.
+- **No QR code for TOTP setup yet:** the setup key and an `otpauth://` link. A QR renderer is a small addition later.
+- **Adding a domain checks only that the name is valid.** Only the worker's checks fetch anything, through safe-http.
+
+Still open for M4 and later:
+
+- Real Resend sending needs `RESEND_API_KEY` and a verified sending domain (turn click tracking off). GitHub and Google need OAuth apps registered with the callback URLs in `.env.example`. None of these can be tested here without the user's accounts.
+- HMAC secret fingerprints and envelope encryption with per-workspace keys (M4, building on `crates/crypto`).
+- Compose is still unverified (no Docker here).

@@ -64,10 +64,10 @@ Builds: headless Chromium behind the egress proxy; crawl and network capture; ox
 
 Builds: email and password, magic link, GitHub and Google sign-in; TOTP; sessions and CSRF; workspaces and roles; Postgres row-level security; guest-scan claiming; all three verification methods; redaction rules for unverified domains; dashboard shell, overview, scans list, sites and settings; audit log.
 
-- [ ] A guest’s scans move into the new account on sign-up
-- [ ] Our own IDOR suite passes: user A can’t read user B’s scans by ID
-- [ ] Each verification method works and is re-checked before every active scan
-- [ ] 2FA can be required for workspace owners
+- [x] A guest’s scans move into the new account on sign-up
+- [x] Our own IDOR suite passes: user A can’t read user B’s scans by ID
+- [x] Each verification method works and is re-checked before every active scan
+- [x] 2FA can be required for workspace owners
 
 ### M4. AI engine
 

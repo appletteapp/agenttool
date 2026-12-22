@@ -1,5 +1,45 @@
 # Changelog
 
+## M3. Accounts, workspaces, verification, dashboard shell (unreleased)
+
+### Added
+- **Accounts**
+  - Sign-up by email and password. The account is created only when the address owner clicks the emailed link, so nobody else can choose its password.
+  - Magic links, sign-in with GitHub and Google (state, S256 PKCE, a nonce for Google, all bound to the browser by a sealed `__Host-` cookie), sign-out, and password changes that sign out other sessions.
+  - Argon2id (19 MiB, 2 iterations, 1 lane) and a Have I Been Pwned range check that sends a 5-character hash prefix with padding.
+  - Sign-up and magic links answer the same whether or not an address has an account, and unknown-address logins run Argon2 against a dummy hash.
+- **Sessions**
+  - Our own table (not tower-sessions): an opaque 256-bit `__Host-` cookie with only its SHA-256 stored, 30-day and 14-day-idle expiry, and a listing where each session can be signed out.
+  - A per-session CSRF token on every signed-in write, on top of the Origin check.
+- **Two-factor authentication**
+  - TOTP (RFC 6238) with the secret sealed under `SEALANT_MASTER_KEY` (XChaCha20-Poly1305, user id as associated data).
+  - 10 single-use recovery codes. A code's time step can't be reused, and a pending session gets 5 attempts.
+  - Password, magic link and OAuth sign-ins all pass the same gate, and a pending session can do nothing but finish 2FA or sign out.
+- **Workspaces**
+  - Personal and team workspaces with Owner, Admin, Member and Viewer roles. Email invites must be accepted by the invited address.
+  - The last owner can't leave or be demoted, and a role change ends the member's sessions.
+  - `require_owner_2fa` locks owners without TOTP out of the workspace and can only be turned on when every owner has 2FA.
+- **Row-level security**
+  - Every tenant table has `ENABLE` and `FORCE ROW LEVEL SECURITY`.
+  - The API's app pool runs as `sealant_app`, scoped per request to one workspace or one guest session. Auth tables, shared limits and the worker use `sealant_system`, which has BYPASSRLS, and always name the owner in SQL.
+  - The shared per-host and per-IP limits still count every scan.
+- **Guest scans move into the account** at the first full sign-in in the same browser, and switch to Free-plan history (30 days).
+- **Domain verification**
+  - DNS TXT `sealant-verify=<token>` (also covers subdomains), `/.well-known/sealant-verify.txt`, or a `<meta name="sealant-verify">` tag.
+  - The worker does the checking ("Check now" queues a job, limited to once a minute), with a certificate-checking client. A redirect to another host never verifies.
+  - The token is re-checked before every verified scan. If it's gone, the domain loses verification and the scan runs passive, saying why.
+  - Free gets 1 verified domain and 15 scans a month (docs/PLANS.md).
+- **Redaction:** verified scans list the variable names in an exposed `.env`, never the values.
+- **Audit log:** sign-ins (including failures), sign-outs, password and 2FA changes, session revokes, workspace and member changes, domain verification and loss, and verified scan starts.
+- **Mail:** Resend, plain text only, with `Idempotency-Key`. Without a key, mail goes to an outbox table. A `vuln-lab`-only `/api/dev/outbox` route lets e2e tests read it, and `scripts/check-guards.sh` proves release builds don't have that route.
+- **Dashboard shell:**
+  - Pages for sign in, sign up, email links, 2FA and invites.
+  - `/app` overview with a new-scan form, a scans list, the report inside the shell, and Sites with the verification wizard.
+  - Settings for password, 2FA with recovery codes, sessions and activity, members, invites, the owner 2FA requirement, the audit log and new team workspaces.
+  - A workspace switcher, and `withMediaQuery` for phone layouts.
+  - Guest reports gain a "Save this report" bar.
+- **Tests:** 32 API tests (including an IDOR suite, a row-level-security bypass test, shared limits, verification scope, the 2FA gate, owner 2FA and OAuth against a fake GitHub), 4 worker tests (each verification method, redirect refusal, re-check and downgrade) and 3 new e2e flows (guest claim, TOTP sign-in, verifying a lab domain).
+
 ## M2. Deep client analysis (unreleased)
 
 ### Added
