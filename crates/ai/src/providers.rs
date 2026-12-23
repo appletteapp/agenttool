@@ -110,8 +110,15 @@ async fn send(
     Ok(json)
 }
 
+/// Most tokens one reply may claim. Bridge replies come from the user's
+/// browser, so their counts are bounded before anything adds them up.
+pub const MAX_REPORTED_TOKENS: u64 = 10_000_000;
+
 fn tokens(v: &Value, ptr: &str) -> u64 {
-    v.pointer(ptr).and_then(Value::as_u64).unwrap_or(0)
+    v.pointer(ptr)
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+        .min(MAX_REPORTED_TOKENS)
 }
 
 fn role(r: Role) -> &'static str {
@@ -407,10 +414,13 @@ impl LlmProvider for OpenAi {
 /// response `candidates[].content.parts[].text`, `finishReason`,
 /// `usageMetadata.promptTokenCount`, `candidatesTokenCount`, `thoughtsTokenCount`).
 /// Host and the `x-goog-api-key` header: https://aistudio.google.com/docs/text-generation
-/// TODO(docs): the fetched reference page didn't show the request's `contents`
-/// field or the `models.list` wrapper (`models`, `nextPageToken`); both are
-/// written to the long-standing shape. Confirm against the live API with the
-/// smoke test (SEALANT_LIVE_AI=1) before relying on Gemini.
+/// Request fields confirmed at https://aistudio.google.com/api-reference/generate-content/generate-content:
+/// `contents` (required, `Content` = `role` + `parts`), `systemInstruction`, `generationConfig`.
+/// TODO(docs): the reference pages read so far don't show the `models.list`
+/// response wrapper (`models`, `nextPageToken`, `supportedGenerationMethods`)
+/// or say plainly that `responseJsonSchema` pairs with `responseMimeType`.
+/// Both follow the long-standing shape; confirm with the smoke test
+/// (SEALANT_LIVE_AI=1) before relying on Gemini.
 pub struct Gemini {
     client: Client,
     base: Url,
@@ -491,7 +501,7 @@ impl Gemini {
                 input_tokens: tokens(v, "/usageMetadata/promptTokenCount"),
                 // Thinking tokens are billed as output.
                 output_tokens: tokens(v, "/usageMetadata/candidatesTokenCount")
-                    + tokens(v, "/usageMetadata/thoughtsTokenCount"),
+                    .saturating_add(tokens(v, "/usageMetadata/thoughtsTokenCount")),
             },
         })
     }

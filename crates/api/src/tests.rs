@@ -2,7 +2,7 @@
 //! database). The app runs with both pools, as in production: tenant reads
 //! go through `sealant_app` under row-level security.
 
-use std::{collections::HashMap, net::SocketAddr, sync::Arc};
+use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Duration};
 
 use axum::{
     Router,
@@ -55,6 +55,7 @@ async fn state(pool: &PgPool, oauth: oauth::Providers) -> AppState {
             client: Some(Client::builder(Arc::new(dns())).build().unwrap()),
             ..Default::default()
         },
+        ai_kek: Some(crypto::Sealer::from_base64(&crypto::new_master_key().unwrap()).unwrap()),
     }
 }
 
@@ -1612,4 +1613,117 @@ async fn guests_can_rerun_ai_on_their_own_ollama_once_at_a_time(pool: PgPool) {
         .post(&format!("/api/scans/{id}/ask"), json!({ "question": "Why?" }))
         .await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test(migrator = "db::MIGRATOR")]
+async fn spending_caps_fail_closed_and_reserve_before_each_call(pool: PgPool) {
+    use ai::engine::Hooks;
+    let app = test_app(&pool).await;
+    let mut a = Agent::new(&app, "198.51.100.50");
+    let me = sign_up(&mut a, &pool, "caps@example.com").await;
+    let ws: uuid::Uuid = Agent::personal(&me).parse().unwrap();
+    let add = |provider: &str, cap: Option<f64>| {
+        let mut b = json!({ "provider": provider, "key": "sk-test-0000000000000000" });
+        if let Some(c) = cap {
+            b["monthly_cap_usd"] = json!(c);
+        }
+        b
+    };
+    let openai = a
+        .post(&format!("/api/workspaces/{ws}/ai/keys"), add("openai", Some(5.0)))
+        .await;
+    let anthropic_tiny = a
+        .post(
+            &format!("/api/workspaces/{ws}/ai/keys"),
+            add("anthropic", Some(0.00001)),
+        )
+        .await;
+    let anthropic_open = a
+        .post(&format!("/api/workspaces/{ws}/ai/keys"), add("anthropic", None))
+        .await;
+    let id = |r: &Res| r.body["id"].as_str().unwrap().to_owned();
+
+    let pools = db::Pools::for_tests(&pool).await.unwrap();
+    let hooks = db::ai::UsageHooks::new(pools.system.clone(), Some(ws), None, 1_000_000);
+    let client = Client::builder(Arc::new(dns())).build().unwrap();
+    let route = |key: String, model: &str, p: Arc<dyn ai::LlmProvider>| ai::Route {
+        provider: p,
+        model: model.into(),
+        source: ai::Source::Byok,
+        key_id: Some(key),
+    };
+    let req = |model: &str| ai::CompletionRequest {
+        model: model.into(),
+        system: "s".repeat(3000),
+        messages: vec![],
+        schema: None,
+        schema_name: "summary".into(),
+        max_tokens: 2000,
+        timeout: Duration::from_secs(1),
+    };
+    let oa: Arc<dyn ai::LlmProvider> = Arc::new(ai::OpenAi::new(client.clone(), "k".into()).unwrap());
+    let an: Arc<dyn ai::LlmProvider> = Arc::new(ai::Anthropic::new(client, "k".into()).unwrap());
+
+    // A capped key on a model with no known price: refused, not unlimited.
+    let r = hooks
+        .before_call(&route(id(&openai), "gpt-x", oa.clone()), &req("gpt-x"))
+        .await;
+    assert!(r.unwrap_err().contains("price"));
+    // A cap smaller than the call's worst case: refused.
+    let r = hooks
+        .before_call(
+            &route(id(&anthropic_tiny), "claude-sonnet-5-5", an.clone()),
+            &req("claude-sonnet-5-5"),
+        )
+        .await;
+    assert!(r.unwrap_err().contains("cap"));
+    // No cap: allowed, with a reservation that already counts.
+    hooks
+        .before_call(
+            &route(id(&anthropic_open), "claude-sonnet-5-5", an),
+            &req("claude-sonnet-5-5"),
+        )
+        .await
+        .unwrap();
+    let pending: Vec<(bool, Option<i64>)> = sqlx::query_as("select pending, cost_micros from ai_usage")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(pending.len(), 1);
+    assert!(pending[0].0 && pending[0].1.unwrap() > 0);
+    // A removed key can't be used by a pass that loaded it earlier.
+    let r = hooks
+        .before_call(
+            &route(uuid::Uuid::now_v7().to_string(), "claude-sonnet-5-5", oa),
+            &req("claude-sonnet-5-5"),
+        )
+        .await;
+    assert!(r.is_err());
+}
+
+#[sqlx::test(migrator = "db::MIGRATOR")]
+async fn ai_reruns_are_rate_limited(pool: PgPool) {
+    let mut st = state(&pool, oauth::Providers::default()).await;
+    st.limits.rerun = limits::Window::new(2, Duration::from_secs(3600));
+    let app = app(Arc::new(st));
+    let mut g = Agent::new(&app, "198.51.100.41");
+    g.guest().await;
+    let id = scan(&mut g, "https://site.example", None).await.body["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    sqlx::query("update scans set status = 'done' where id = $1::uuid")
+        .bind(&id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut last = StatusCode::OK;
+    for _ in 0..3 {
+        sqlx::query("update jobs set status = 'done' where kind = 'ai'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        last = g.post(&format!("/api/scans/{id}/ai"), json!({})).await.status;
+    }
+    assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
 }

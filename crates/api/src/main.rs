@@ -55,6 +55,10 @@ pub struct AppState {
     pub streams: scans::StreamLimits,
     /// Cloud provider client, self-hosted Ollama and platform key (docs/AI.md).
     pub ai: ai::config::ServerAi,
+    /// Wraps workspace data keys for AI keys (SEALANT_AI_KEK). Separate from
+    /// the master key, so the worker can open AI keys without holding the key
+    /// that seals accounts. None: AI keys can't be saved.
+    pub ai_kek: Option<crypto::Sealer>,
 }
 
 pub type AppStateRef = Arc<AppState>;
@@ -108,24 +112,37 @@ pub fn app(state: AppStateRef) -> Router {
         .route("/scans/{id}/cancel", post(scans::cancel))
         .route("/scans/{id}/ai", get(ai_routes::get).post(ai_routes::rerun))
         .route("/scans/{id}/ai/requests", get(ai_routes::bridge_pending))
-        .route("/scans/{id}/ai/requests/{rid}", post(ai_routes::bridge_answer))
-        .route("/scans/{id}/ask", post(ai_routes::ask))
         .route(
             "/workspaces/{ws}/ai",
             get(ai_routes::settings).put(ai_routes::put_settings),
         )
         .route("/workspaces/{ws}/ai/keys", post(ai_routes::add_key))
         .route("/workspaces/{ws}/ai/keys/{id}", delete(ai_routes::delete_key))
-        .route("/workspaces/{ws}/ai/keys/{id}/test", post(ai_routes::test_key));
+        .route("/workspaces/{ws}/ai/keys/{id}/test", post(ai_routes::test_key))
+        // Everything above: 16 KiB bodies, 30 s.
+        .route_layer(RequestBodyLimitLayer::new(16 * 1024))
+        .route_layer(TimeoutLayer::with_status_code(
+            StatusCode::REQUEST_TIMEOUT,
+            Duration::from_secs(30),
+        ))
+        // A local model's reply can be long; Ask waits on a model.
+        .route("/scans/{id}/ai/requests/{rid}", post(ai_routes::bridge_answer))
+        .route("/scans/{id}/ask", post(ai_routes::ask))
+        .route_layer(RequestBodyLimitLayer::new(256 * 1024))
+        .route_layer(TimeoutLayer::with_status_code(
+            StatusCode::REQUEST_TIMEOUT,
+            Duration::from_secs(120),
+        ));
     let api = lab_routes(api).layer(middleware::from_fn_with_state(state.clone(), same_origin_writes));
     Router::new()
         .route("/healthz", get(healthz))
         .nest("/api", api)
         .with_state(state)
-        .layer(RequestBodyLimitLayer::new(16 * 1024))
+        // Per-route limits are set above; this bounds anything else.
+        .layer(RequestBodyLimitLayer::new(256 * 1024))
         .layer(TimeoutLayer::with_status_code(
             StatusCode::REQUEST_TIMEOUT,
-            Duration::from_secs(30),
+            Duration::from_secs(120),
         ))
         // Paths only: query strings can carry OAuth codes and state.
         .layer(TraceLayer::new_for_http().make_span_with(|req: &axum::http::Request<axum::body::Body>| {
@@ -275,6 +292,9 @@ async fn main() -> anyhow::Result<()> {
         app_origin,
         streams: scans::StreamLimits::default(),
         ai: ai::config::ServerAi::from_env(dns_ai, "Sealant/1.0")?,
+        ai_kek: env("SEALANT_AI_KEK")
+            .map(|k| crypto::Sealer::from_base64(&k))
+            .transpose()?,
         trusted_proxy: env("TRUSTED_PROXY")
             .map(|v| v.parse())
             .transpose()

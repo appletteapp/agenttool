@@ -27,7 +27,7 @@ async fn finished_guest_scan(pool: &PgPool) -> (i64, Uuid) {
     )
     .await
     .unwrap();
-    let Some(q::Claimed::Scan(claimed)) = q::claim(pool, "t").await.unwrap() else {
+    let Some(q::Claimed::Scan(claimed)) = q::claim(pool, "t", true).await.unwrap() else {
         panic!("expected the scan job")
     };
     let f = |check: &'static str, sev: &'static str| q::FindingRow {
@@ -62,7 +62,7 @@ async fn finished_guest_scan(pool: &PgPool) -> (i64, Uuid) {
     .await
     .unwrap();
     // Saving the report queued the AI pass.
-    let Some(q::Claimed::Ai { job_id, scan_id }) = q::claim(pool, "t").await.unwrap() else {
+    let Some(q::Claimed::Ai { job_id, scan_id }) = q::claim(pool, "t", true).await.unwrap() else {
         panic!("expected the AI job")
     };
     assert_eq!(scan_id, scan);
@@ -72,7 +72,7 @@ async fn finished_guest_scan(pool: &PgPool) -> (i64, Uuid) {
 fn no_ai() -> ai_pass::AiConfig {
     ai_pass::AiConfig {
         server: ServerAi::default(),
-        master: None,
+        kek: None,
     }
 }
 
@@ -133,8 +133,11 @@ fn ollama_reply(body: &Value) -> Value {
 async fn the_browser_bridge_round_trip(pool: PgPool) {
     let (job, scan) = finished_guest_scan(&pool).await;
     let mut c = pool.acquire().await.unwrap();
-    sqlx::query("update scans set ai_bridge_model = 'qwen3:14b' where id = $1")
+    let me = Uuid::now_v7();
+    let someone_else = Uuid::now_v7();
+    sqlx::query("update scans set ai_bridge_model = 'qwen3:14b', ai_bridge_by = $2 where id = $1")
         .bind(scan)
+        .bind(me)
         .execute(&mut *c)
         .await
         .unwrap();
@@ -145,16 +148,30 @@ async fn the_browser_bridge_round_trip(pool: PgPool) {
     // The "tab": answer pending requests until the pass finishes.
     let mut answered = 0;
     while !pass.is_finished() {
-        for p in db::ai::pending_bridge(&mut c, scan).await.unwrap() {
+        assert!(
+            db::ai::pending_bridge(&mut c, scan, someone_else)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let pending = db::ai::pending_bridge(&mut c, scan, me).await.unwrap();
+        assert!(pending.len() <= 1, "one request at a time per scan");
+        for p in pending {
             assert_eq!(p.body["model"], "qwen3:14b");
             assert_eq!(p.body["stream"], false);
             assert!(
-                db::ai::answer_bridge(&mut c, scan, p.id, &ollama_reply(&p.body))
+                !db::ai::answer_bridge(&mut c, scan, p.id, someone_else, &ollama_reply(&p.body))
+                    .await
+                    .unwrap(),
+                "only the person who asked can answer"
+            );
+            assert!(
+                db::ai::answer_bridge(&mut c, scan, p.id, me, &ollama_reply(&p.body))
                     .await
                     .unwrap()
             );
             assert!(
-                !db::ai::answer_bridge(&mut c, scan, p.id, &json!({}))
+                !db::ai::answer_bridge(&mut c, scan, p.id, me, &json!({}))
                     .await
                     .unwrap(),
                 "a request can be answered once"

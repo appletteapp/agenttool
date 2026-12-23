@@ -37,7 +37,7 @@ async fn smoke(p: &dyn LlmProvider, model: &str) {
     let models = p.list_models().await.unwrap();
     assert!(!models.is_empty(), "{:?}: no models listed", p.id());
     let prompt = prompts::get(Task::Summary);
-    let schema_v = prompt.schema();
+    let schema_v = prompt.schema().unwrap();
     let c = p
         .complete(CompletionRequest {
             model: model.into(),

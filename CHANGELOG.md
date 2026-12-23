@@ -1,5 +1,87 @@
 # Changelog
 
+## M4. AI engine (unreleased)
+
+### Added
+- **`crates/ai`:** one `LlmProvider` trait with five backends. Each client links its provider's docs, and every request goes through safe-http, never follows redirects and never logs keys.
+  - Anthropic Messages, with the API version `2026-10-21` and `output_config.format`.
+  - OpenAI Chat Completions with strict `json_schema` output.
+  - OpenAI-compatible APIs (OpenRouter, Groq, Mistral, LM Studio and others): public https base URLs only.
+  - Gemini `generateContent`.
+  - Ollama `/api/chat`.
+- **AI tasks:** triage, explain at two reading levels (Builder and Engineer), fix, fix prompts for six builders (Lovable, Bolt, v0, Cursor, Claude Code, Replit), summary, attack paths and "Ask about this report".
+  - Per-check tasks run once per check, not per finding: the 12 worst checks get AI text and the rest get templates.
+- **Versioned prompts** in `crates/ai/prompts` and schemas in `crates/ai/schemas`.
+  - Every output stores its prompt version, provider, model and source.
+  - Schemas stay in one subset every provider accepts; a test refuses any other keyword.
+- **Rule-based templates for every task,** so a report with AI off, failing or over budget still has explanations and fix prompts.
+- **Prompt-injection defences:**
+  - Scanned content goes inside a fence with a random 128-bit boundary per request, and the system prompt treats it as data. Models get no tools.
+  - Answers are validated against their schema, with one retry quoting the error, then the fallback model, then templates.
+  - Answers that repeat a planted marker are rejected.
+  - AI text is stored apart from findings and can't change one.
+- **Redaction before any model:** provider-rule secrets, JWTs and other high-entropy tokens, cookie and auth headers, emails and phone numbers. Secret fingerprints are never sent.
+- **The AI pass is its own job,** queued when a report is saved. The report page shows queued, writing, waiting for your local model, and done.
+- **Bring your own key:**
+  - Workspace keys use envelope encryption: a per-workspace data key sealed by `SEALANT_MASTER_KEY`, and each key sealed by the data key with workspace and key id as associated data.
+  - The API returns only the last four characters.
+  - Settings has "Test connection" (lists models), a monthly spending cap per key checked before each call, a model and fallback per task, "Use for every task", and "Keep scan data off cloud AI".
+  - Adding, removing and changing AI settings is audited.
+- **Ollama:**
+  - Self-hosted: `OLLAMA_URL` gets its own client with one exact host:port exception (`safe_http::ClientBuilder::allow_internal_service`).
+  - Browser bridge: the open report tab runs requests against `http://localhost:11434` and posts the replies. They are size-capped, single-use and validated like any provider's. Guests can use it too.
+- **Cost tracking:**
+  - `ai_usage` stores every call: tokens, source, key and an estimated cost from `crates/ai/prices.toml` (list prices with their source; unknown models show tokens only).
+  - The report footer shows tokens and cost, and settings shows this month's usage per model.
+  - The per-scan token budget defaults to 300k.
+- **safe-http:** per-request timeouts (capped at 300 s) for slow completions.
+- **Fixtures and evals:**
+  - The vuln-lab injection canary (a page with planted instructions, plus a control page) and a static host driven by `_headers` and `_redirects`.
+  - `crates/ai-evals`: the canary test, the fix harness, and `cargo run -p ai-evals --bin evals`, which runs 50 golden findings, ten fixes and the canary against a real model.
+- **Report UI:** an AI summary with attack paths, Builder and Engineer explanations, steps, fix prompt tabs with copy, the "double-check this" triage note, "Use your own Ollama", "Ask about this report" for workspace scans, and AI usage. All AI text renders as text.
+
+### Tests
+- **Provider contract tests** against a local fake server replaying responses written from each provider's docs, checking the request shape as well. Live smoke tests run behind `SEALANT_LIVE_AI=1`.
+- **Engine tests:** retry, fallback, budget, spending caps, fencing and redaction, and rejecting steered answers.
+- **Canary end to end:** the canary and control pages get identical findings, score and grade. A model that obeys the planted text gets every steered answer rejected.
+- **Fix harness:** reference fixes stop all ten checks firing, and a model that changes nothing fixes none.
+- **Worker:** guest scans get templates with no model calls, and a full bridge round trip.
+- **API:**
+  - Keys are sealed and only their last four characters are shown.
+  - Base URLs must be public https, and settings can only name the workspace's own keys.
+  - The AI routes are added to the IDOR suite.
+  - Caps fail closed, and reruns are rate-limited.
+
+### Fixed from the M4 security review
+- **Spending caps (high):**
+  - A capped key whose model has no known price is refused instead of running uncapped.
+  - Each call reserves its worst-case cost in `ai_usage` before it is sent, under a per-key advisory lock, so parallel calls can't all pass one check. A call cut off mid-way still counts.
+  - Database errors refuse the call.
+- **Worker starvation (high):**
+  - AI passes run on their own `AI_CONCURRENCY` slots (default 2), separate from scans.
+  - Reruns are limited to 5 an hour per user or guest.
+  - The browser bridge sends one request at a time and holds no database connection while waiting.
+  - A pass stops after 10 minutes.
+- **Platform AI (high):** a per-workspace monthly token budget (`SEALANT_PLATFORM_MONTHLY_TOKENS`, default 1M), enforced like a cap, until M6 credits.
+- **Ask (medium):**
+  - Ask has its own 120 s route limit, with 45 s per call; other routes keep 30 s.
+  - It needs Member or above, since it spends the workspace's keys.
+- **Lock heartbeat (medium):** a running AI job refreshes its lock every minute, so it is never claimed twice.
+- **Key separation (medium):** AI keys are wrapped by `SEALANT_AI_KEK`, not the master key, and the worker no longer gets `SEALANT_MASTER_KEY`.
+- **Steered output (medium):**
+  - Answers with markup, or links to sites other than the scanned one and a few standards sites, are rejected.
+  - Retry messages never echo text the model chose.
+  - Copied fix prompts are labelled as AI-written.
+- **Low:**
+  - The bridge reply route has its own 256 KiB limit; it was blocked at 16 KiB.
+  - Token counts from replies are capped and added with saturation.
+  - Only the person who started a local run can see and answer its requests.
+  - The app role's grants are narrowed to what the API uses.
+  - The CSP allows only Ollama's `/api/chat`.
+  - "Test connection" errors are coarse.
+  - A schema that fails to parse disables AI for that task.
+  - Scan-wide prompts list at most the 50 worst findings, and budgets count a call's estimate before sending it.
+
 ## M3. Accounts, workspaces, verification, dashboard shell (unreleased)
 
 ### Added

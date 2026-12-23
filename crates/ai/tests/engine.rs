@@ -192,7 +192,7 @@ async fn budget_stops_new_calls() {
 struct Recorder(Mutex<Vec<CallRecord>>, bool);
 #[async_trait]
 impl Hooks for Recorder {
-    async fn before_call(&self, _: &Route) -> Result<(), String> {
+    async fn before_call(&self, _: &Route, _: &CompletionRequest) -> Result<(), String> {
         if self.1 { Err("over cap".into()) } else { Ok(()) }
     }
     async fn record(&self, c: CallRecord) {

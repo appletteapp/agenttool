@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "update ai_requests r set status = 'done', reply = $3, answered_at = now()\n         from scans s\n         where r.id = $2 and r.scan_id = $1 and r.status = 'pending'\n           and s.id = r.scan_id and s.ai_bridge_by = $4",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Jsonb",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f4fbd1b26c34896fd01caeb697bf84725375b59ad9461542bd8b760c3e281196"
+}

@@ -75,7 +75,13 @@ pub async fn rerun(
     Path(id): Path<Uuid>,
     Json(body): Json<Rerun>,
 ) -> Result<StatusCode, ApiError> {
-    let (holder, scope, _) = scans::authorise(&s, &caller, id, Role::Member).await?;
+    let (holder, scope, who) = scans::authorise(&s, &caller, id, Role::Member).await?;
+    // Each pass can spend money and holds a worker slot (security review M4, H2).
+    if !s.limits.rerun.allow(&who.to_string()) {
+        return Err(ApiError::TooMany(
+            "AI text was rewritten too often. Try again in an hour.".into(),
+        ));
+    }
     if let Some(m) = &body.bridge_model
         && !valid_model(m)
     {
@@ -94,7 +100,7 @@ pub async fn rerun(
     // The app role can't write jobs: queue on the system pool, for the scan
     // authorised above.
     let mut c = s.pools.system.acquire().await?;
-    if db::ai::enqueue(&mut c, id, body.bridge_model.as_deref()).await? {
+    if db::ai::enqueue(&mut c, id, body.bridge_model.as_deref(), who).await? {
         Ok(StatusCode::ACCEPTED)
     } else {
         Err(ApiError::TooMany(
@@ -109,9 +115,10 @@ pub async fn bridge_pending(
     caller: Caller,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
-    let (_, scope, _) = scans::authorise(&s, &caller, id, Role::Member).await?;
+    let (_, scope, who) = scans::authorise(&s, &caller, id, Role::Member).await?;
     let mut tx = db::tenant(&s.pools.app, &scope).await?;
-    let pending = db::ai::pending_bridge(&mut tx, id).await?;
+    // Only the person who asked for the local run sees (and answers) its requests.
+    let pending = db::ai::pending_bridge(&mut tx, id, who).await?;
     tx.commit().await?;
     Ok(Json(json!(
         pending
@@ -129,14 +136,14 @@ pub async fn bridge_answer(
     Path((id, rid)): Path<(Uuid, Uuid)>,
     body: Bytes,
 ) -> Result<StatusCode, ApiError> {
-    let (_, scope, _) = scans::authorise(&s, &caller, id, Role::Member).await?;
+    let (_, scope, who) = scans::authorise(&s, &caller, id, Role::Member).await?;
     if body.len() > BRIDGE_REPLY_CAP {
         return Err(ApiError::BadRequest("That reply is too large.".into()));
     }
     let reply: Value =
         serde_json::from_slice(&body).map_err(|_| ApiError::BadRequest("The reply isn't JSON.".into()))?;
     let mut tx = db::tenant(&s.pools.app, &scope).await?;
-    let ok = db::ai::answer_bridge(&mut tx, id, rid, &reply).await?;
+    let ok = db::ai::answer_bridge(&mut tx, id, rid, who, &reply).await?;
     tx.commit().await?;
     if ok {
         Ok(StatusCode::NO_CONTENT)
@@ -147,6 +154,9 @@ pub async fn bridge_answer(
 
 /// Decrypts the workspace's keys for one request.
 async fn key_material(s: &AppStateRef, w: &WsCtx) -> Result<Vec<KeyMaterial>, ApiError> {
+    let Some(kek) = s.ai_kek.as_ref() else {
+        return Ok(vec![]);
+    };
     let mut tx = db::tenant(&s.pools.app, &w.scope()).await?;
     let wrapped = db::ai::dek(&mut tx, w.workspace_id).await?;
     let rows = db::ai::keys(&mut tx, w.workspace_id).await?;
@@ -158,7 +168,7 @@ async fn key_material(s: &AppStateRef, w: &WsCtx) -> Result<Vec<KeyMaterial>, Ap
     Ok(rows
         .into_iter()
         .filter_map(|k| {
-            let secret = Envelope::open(&s.sealer, &ws, &wrapped, &k.id.to_string(), &k.sealed).ok()?;
+            let secret = Envelope::open(kek, &ws, &wrapped, &k.id.to_string(), &k.sealed).ok()?;
             Some(KeyMaterial {
                 id: k.id.to_string(),
                 provider: ProviderId::parse(&k.provider)?,
@@ -198,7 +208,8 @@ pub async fn ask(
     let Holder::Workspace(ws) = holder else {
         return Err(ApiError::NotFound);
     };
-    let w = workspaces::access(&s, &signed, ws, Role::Viewer)
+    // Members and up: Ask spends the workspace's keys (security review M4, L5).
+    let w = workspaces::access(&s, &signed, ws, Role::Member)
         .await
         .map_err(|_| ApiError::NotFound)?;
     let mut tx = db::tenant(&s.pools.app, &w.scope()).await?;
@@ -231,68 +242,26 @@ pub async fn ask(
             .collect(),
         files: vec![],
     };
-    let hooks = Arc::new(UsageHooks {
-        s: s.clone(),
-        ws,
-        scan: id,
-    });
-    let out = Engine::new(routes, hooks).ask(&input, question).await;
+    let hooks = Arc::new(db::ai::UsageHooks::new(
+        s.pools.system.clone(),
+        Some(ws),
+        Some(id),
+        s.ai.platform_monthly_tokens,
+    ));
+    // Inside the route's 120 s limit: each call 45 s, the whole answer 110 s.
+    // Usage is reserved before each call, so a cut-off call still counts.
+    let mut engine = Engine::new(routes, hooks);
+    engine.timeout = std::time::Duration::from_secs(45);
+    let out = tokio::time::timeout(std::time::Duration::from_secs(110), engine.ask(&input, question))
+        .await
+        .map_err(|_| {
+            ApiError::TooMany(
+                "The model took too long. Try again, or pick a faster model in settings.".into(),
+            )
+        })?;
     Ok(Json(json!({
         "answer": out.value, "source": out.source.as_str(), "model": out.model,
     })))
-}
-
-/// Records Ask usage and enforces key caps, on the system pool.
-struct UsageHooks {
-    s: AppStateRef,
-    ws: Uuid,
-    scan: Uuid,
-}
-
-#[async_trait::async_trait]
-impl ai::engine::Hooks for UsageHooks {
-    async fn before_call(&self, route: &ai::Route) -> Result<(), String> {
-        let Some(key_id) = route.key_id.as_deref().and_then(|k| Uuid::parse_str(k).ok()) else {
-            return Ok(());
-        };
-        let mut c = self.s.pools.system.acquire().await.map_err(|e| e.to_string())?;
-        let cap = db::ai::key(&mut c, self.ws, key_id)
-            .await
-            .map_err(|e| e.to_string())?
-            .and_then(|k| k.monthly_cap_micros);
-        if let Some(cap) = cap
-            && db::ai::month_spend(&mut c, key_id)
-                .await
-                .map_err(|e| e.to_string())?
-                >= cap
-        {
-            return Err("this key reached its monthly spending cap".into());
-        }
-        Ok(())
-    }
-
-    async fn record(&self, call: ai::engine::CallRecord) {
-        let Ok(mut c) = self.s.pools.system.acquire().await else {
-            return;
-        };
-        let _ = db::ai::record_usage(
-            &mut c,
-            db::ai::UsageRow {
-                workspace_id: Some(self.ws),
-                scan_id: Some(self.scan),
-                key_id: call.key_id.as_deref().and_then(|k| Uuid::parse_str(k).ok()),
-                task: call.task.as_str(),
-                provider: call.provider.as_str(),
-                model: &call.model,
-                source: call.source.as_str(),
-                input_tokens: i64::try_from(call.usage.input_tokens).unwrap_or(i64::MAX),
-                output_tokens: i64::try_from(call.usage.output_tokens).unwrap_or(i64::MAX),
-                cost_micros: ai::prices::cost_micros(call.provider, &call.model, call.usage),
-                ok: call.ok,
-            },
-        )
-        .await;
-    }
 }
 
 // Workspace settings ------------------------------------------------------------
@@ -428,6 +397,9 @@ pub async fn add_key(
     Json(body): Json<NewKey>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let w = workspaces::access(&s, &signed, ws, Role::Admin).await?;
+    let kek = s.ai_kek.as_ref().ok_or_else(|| {
+        ApiError::BadRequest("This server isn't set up to store AI keys (SEALANT_AI_KEK).".into())
+    })?;
     let provider = ProviderId::parse(&body.provider)
         .filter(|p| !p.is_local())
         .ok_or_else(|| ApiError::BadRequest("Pick a provider.".into()))?;
@@ -480,11 +452,11 @@ pub async fn add_key(
     let wrapped = match db::ai::dek(&mut tx, ws).await? {
         Some(w) => w,
         None => {
-            let fresh = Envelope::new_data_key(&s.sealer, &ws_s).map_err(|_| ApiError::Internal)?;
+            let fresh = Envelope::new_data_key(kek, &ws_s).map_err(|_| ApiError::Internal)?;
             db::ai::insert_dek(&mut tx, ws, &fresh).await?
         }
     };
-    let sealed = Envelope::seal(&s.sealer, &ws_s, &wrapped, &id.to_string(), secret.as_bytes())
+    let sealed = Envelope::seal(kek, &ws_s, &wrapped, &id.to_string(), secret.as_bytes())
         .map_err(|_| ApiError::Internal)?;
     db::ai::insert_key(
         &mut tx,
@@ -552,6 +524,17 @@ pub async fn test_key(
             "ok": true,
             "models": models.iter().take(500).map(|m| json!({"id": m.id, "name": m.name})).collect::<Vec<_>>(),
         }))),
-        Err(e) => Ok(Json(json!({"ok": false, "error": e.to_string()}))),
+        // Coarse on purpose: a detailed network error would tell an admin
+        // which internal names resolve (security review M4, L7).
+        Err(e) => {
+            let error = match e {
+                ai::AiError::Status {
+                    status: 401 | 403, ..
+                } => "The provider refused this key.",
+                ai::AiError::Status { .. } => "The provider answered with an error.",
+                _ => "Couldn't reach the provider.",
+            };
+            Ok(Json(json!({"ok": false, "error": error})))
+        }
     }
 }

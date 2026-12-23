@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "select coalesce(sum(input_tokens + output_tokens), 0)::bigint as \"used!\" from ai_usage\n                       where workspace_id = $1 and source = 'platform'\n                         and created_at >= date_trunc('month', now() at time zone 'utc') at time zone 'utc'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "used!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "b179b4bd62d629bb9bef813cffccd978cf01e5f8d6df2714b97a56f612e86a30"
+}

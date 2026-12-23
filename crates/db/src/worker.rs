@@ -33,19 +33,22 @@ pub enum Claimed {
 }
 
 /// Claims the oldest runnable job with FOR UPDATE SKIP LOCKED, and reclaims
-/// jobs whose worker died.
-pub async fn claim(pool: &PgPool, worker: &str) -> Result<Option<Claimed>, sqlx::Error> {
+/// jobs whose worker died. With `with_ai` false, AI jobs are left for later
+/// (the worker has no free AI slot).
+pub async fn claim(pool: &PgPool, worker: &str, with_ai: bool) -> Result<Option<Claimed>, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let job = sqlx::query!(
         "select j.id, j.kind, j.scan_id, j.domain_id from jobs j
-         where (j.status = 'queued' and j.run_after <= now())
+         where ((j.status = 'queued' and j.run_after <= now())
             or (j.status = 'running' and j.locked_at < now() - make_interval(mins => $1::float8::int)
-                and j.attempts < $2)
+                and j.attempts < $2))
+           and ($3 or j.kind <> 'ai')
          order by j.run_after
          limit 1
          for update skip locked",
         STALE_LOCK_MINUTES,
-        MAX_ATTEMPTS
+        MAX_ATTEMPTS,
+        with_ai
     )
     .fetch_optional(&mut *tx)
     .await?;
@@ -113,6 +116,17 @@ pub async fn claim(pool: &PgPool, worker: &str) -> Result<Option<Claimed>, sqlx:
         preset_id: scan.preset_id,
         verified: scan.verified,
     })))
+}
+
+/// Keeps a long job's lock fresh, so it isn't handed to another worker.
+pub async fn touch(pool: &PgPool, job_id: i64) -> Result<(), sqlx::Error> {
+    sqlx::query!(
+        "update jobs set locked_at = now() where id = $1 and status = 'running'",
+        job_id
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 /// Ends a verify job.
@@ -362,13 +376,13 @@ mod tests {
     async fn concurrent_workers_never_share_a_job(pool: PgPool) {
         let a = enqueue(&pool, "a.example").await;
         let b = enqueue(&pool, "b.example").await;
-        let (x, y) = tokio::join!(claim(&pool, "w1"), claim(&pool, "w2"));
+        let (x, y) = tokio::join!(claim(&pool, "w1", true), claim(&pool, "w2", true));
         let mut got = vec![scan_id(x.unwrap()), scan_id(y.unwrap())];
         got.sort();
         let mut want = vec![a, b];
         want.sort();
         assert_eq!(got, want);
-        assert!(claim(&pool, "w3").await.unwrap().is_none());
+        assert!(claim(&pool, "w3", true).await.unwrap().is_none());
     }
 
     #[sqlx::test(migrator = "crate::MIGRATOR")]
@@ -378,9 +392,9 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        assert!(claim(&pool, "w1").await.unwrap().is_none());
+        assert!(claim(&pool, "w1", true).await.unwrap().is_none());
         assert!(
-            claim(&pool, "w1").await.unwrap().is_none(),
+            claim(&pool, "w1", true).await.unwrap().is_none(),
             "job must be closed, not retried"
         );
     }
@@ -389,13 +403,13 @@ mod tests {
     async fn a_scan_that_keeps_crashing_is_failed_not_retried_forever(pool: PgPool) {
         let id = enqueue(&pool, "e.example").await;
         for _ in 0..MAX_ATTEMPTS {
-            assert!(claim(&pool, "w").await.unwrap().is_some());
+            assert!(claim(&pool, "w", true).await.unwrap().is_some());
             sqlx::query!("update jobs set locked_at = now() - interval '13 minutes'")
                 .execute(&pool)
                 .await
                 .unwrap();
         }
-        assert!(claim(&pool, "w").await.unwrap().is_none());
+        assert!(claim(&pool, "w", true).await.unwrap().is_none());
         assert_eq!(fail_abandoned(&pool).await.unwrap(), 1);
         let status = sqlx::query_scalar!("select status from scans where id = $1", id)
             .fetch_one(&pool)
@@ -407,12 +421,12 @@ mod tests {
     #[sqlx::test(migrator = "crate::MIGRATOR")]
     async fn stale_locks_are_reclaimed(pool: PgPool) {
         let id = enqueue(&pool, "d.example").await;
-        assert_eq!(scan_id(claim(&pool, "dead").await.unwrap()), id);
-        assert!(claim(&pool, "w2").await.unwrap().is_none());
+        assert_eq!(scan_id(claim(&pool, "dead", true).await.unwrap()), id);
+        assert!(claim(&pool, "w2", true).await.unwrap().is_none());
         sqlx::query!("update jobs set locked_at = now() - interval '13 minutes'")
             .execute(&pool)
             .await
             .unwrap();
-        assert_eq!(scan_id(claim(&pool, "w2").await.unwrap()), id);
+        assert_eq!(scan_id(claim(&pool, "w2", true).await.unwrap()), id);
     }
 }

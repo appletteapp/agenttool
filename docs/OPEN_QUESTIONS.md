@@ -43,7 +43,7 @@ Added by Claude Code. Ideas and gaps that belong to a later milestone.
 - [ ] DOM XSS sinks in bundles (catalog E). Every React bundle contains `innerHTML`, so this needs taint tracking to stay under the 5% false-positive bar. Planned with reflected XSS in M5.
 - [ ] A Chromium seccomp profile, derived and tested on a Docker host (M2 left Docker's default in place).
 - [ ] Feed router paths found in bundles back into the rendered crawl.
-- [ ] HMAC secret fingerprints with a server key (M4, with the crypto crate).
+- [ ] HMAC secret fingerprints with a server key. Deferred again from M4: fingerprints are never sent to a model or shown outside the report, so the plain SHA-256 isn't an oracle anyone can query yet. Do it before shareable reports (M7).
 - [ ] One Chromium per scan, or a seccomp profile that lets Chromium's own sandbox run, before test-account sessions (M5).
 - [ ] Google API keys are treated as public (Firebase, Maps). An unrestricted key can still be abused; an active, verified-only check could test its restrictions.
 - [ ] OWASP Top 10 references use the 2021 edition. Switch to 2025 once its category list is confirmed from owasp.org.
@@ -51,4 +51,10 @@ Added by Claude Code. Ideas and gaps that belong to a later milestone.
 - [x] Guest "Save this report" opens sign-up once accounts exist (M3). Done in M3.
 - [ ] A QR code for TOTP setup (M3 shows the setup key and an otpauth:// link).
 - [ ] Finding status changes (fixed, accepted risk, false positive) and per-workspace finding tracks, with M7's monitors and scan comparison.
-- [ ] A dedicated `sealant_app` login role in production, instead of `SET ROLE` from one login role.
+- [x] A dedicated `sealant_app` login role in production, instead of `SET ROLE` from one login role. Done in M3.
+- [ ] A guest's one-scan AI key (docs/SPEC.md: "held in memory, never stored"). The AI pass runs in the worker, so a key would have to cross processes; M4 offers guests browser Ollama instead. Option: run the guest's pass in the API process, key in memory only.
+- [ ] Streaming completions (`LlmProvider::stream`) for "Ask about this report". M4 answers with one non-streamed call.
+- [ ] Credits: platform AI is metered per call in `ai_usage` from M4. Deducting credits per plan, and the per-plan token budget (M4 uses one 300k default), arrive with plans in M6.
+- [ ] Prices for OpenAI and Gemini models in `crates/ai/prices.toml`, read from each provider's pricing page. Until then their calls show tokens without a cost.
+- [ ] Gemini: confirm the `generateContent` request's `contents` field and the `models.list` wrapper against the live API (`TODO(docs)` in crates/ai/src/providers.rs). Google's docs now lead with the Interactions API.
+- [ ] Nightly evals in CI need a provider key as a secret, once the repository has CI hosting.

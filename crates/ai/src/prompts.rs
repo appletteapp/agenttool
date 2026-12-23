@@ -16,8 +16,12 @@ pub struct Prompt {
 }
 
 impl Prompt {
-    pub fn schema(&self) -> Value {
-        serde_json::from_str(self.schema).unwrap_or(Value::Null)
+    /// The task's schema; `None` (never expected: a test parses each one)
+    /// makes the engine skip AI rather than accept unvalidated output.
+    pub fn schema(&self) -> Option<Value> {
+        serde_json::from_str::<Value>(self.schema)
+            .ok()
+            .filter(Value::is_object)
     }
 
     /// System prompt: shared rules, then the task.
@@ -60,8 +64,9 @@ mod tests {
     fn every_schema_parses_and_stays_in_the_supported_subset() {
         for t in Task::ALL {
             let p = get(t);
-            let s = p.schema();
-            assert!(s.is_object(), "{} schema doesn't parse", p.version);
+            let s = p
+                .schema()
+                .unwrap_or_else(|| panic!("{} schema doesn't parse", p.version));
             if let Err(e) = crate::schema::check_subset(&s) {
                 panic!("{}: {e}", p.version);
             }

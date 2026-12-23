@@ -149,7 +149,7 @@ async fn verified_scan(pool: &PgPool, method: &str, token: &str) -> (Uuid, Uuid,
     )
     .await
     .unwrap();
-    let Some(q::Claimed::Scan(claimed)) = q::claim(pool, "t").await.unwrap() else {
+    let Some(q::Claimed::Scan(claimed)) = q::claim(pool, "t", true).await.unwrap() else {
         panic!("expected the scan job")
     };
     assert_eq!(claimed.scan_id, scan);
@@ -168,7 +168,7 @@ fn state(pool: &PgPool, lab: &Lab) -> State {
         browser: BrowserSlot(tokio::sync::RwLock::new(None)),
         ai: crate::ai_pass::AiConfig {
             server: Default::default(),
-            master: None,
+            kek: None,
         },
     }
 }

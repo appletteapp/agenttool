@@ -471,3 +471,25 @@ Still open for M4 and later:
 **Ollama browser bridge:** with the bridge route, the worker writes each completion request to `ai_requests` and waits. The open report tab (holder, not viewers) polls pending requests, runs them against `http://localhost:11434/api/chat` and posts the raw reply. Results are single-use per request id, size-capped and validated by the worker like any provider's. The page shows `OLLAMA_ORIGINS` setup and "Waiting for your local model".
 
 **Tests and evals:** contract tests per provider against a local fake server replaying responses written from each provider's docs (the request shape is asserted too); a live smoke test per provider behind `SEALANT_LIVE_AI=1`; an injection canary fixture and a test that a model obeying the injection changes no finding, severity, score or grade; `cargo run -p ai --bin evals` runs 50 golden findings for schema-valid rate and key facts, and a fix harness. The harness applies each generated fix to a config-driven static-host fixture (`_headers`, `_redirects`, files) and re-runs the check. The 10 findings are the five header checks, `web.hsts`, `web.cors`, `secrets.exposed_files`, `secrets.source_maps` and `infra.security_txt`: the passive findings a default static deploy from an AI builder trips. They were chosen by reasoning, not production data.
+
+## 13. M4 outcome and M5 carry-over
+
+Built as planned in section 12, with these changes:
+
+- **No `stream` on `LlmProvider` yet.** Ask uses one non-streamed call within a 120 s route limit. Streaming is in docs/OPEN_QUESTIONS.md.
+- **JSON Schema validation is in-house** (`crates/ai/src/schema.rs`) for the one subset every provider accepts. The `jsonschema` crate pulls in about 30 dependencies, one under MIT-0, which isn't on the cargo-deny allow-list.
+- **Two keys instead of one:**
+  - `SEALANT_MASTER_KEY` (accounts, API only).
+  - `SEALANT_AI_KEK`, which wraps the per-workspace data keys for AI keys (API and worker).
+
+  The worker parses hostile sites, so it never gets the account key (security review).
+- **Spending control:** every call reserves its worst-case cost before it's sent, under a per-key lock, and a capped key can only use models with a known price. Platform AI has a per-workspace monthly token budget until M6 credits.
+- **Guests:** rules-only text, or their own Ollama through the browser. The one-scan pasted key is deferred (docs/OPEN_QUESTIONS.md).
+- **Per-check AI text:** findings of one check share their AI text, and the 12 worst checks get AI. This keeps a pass around 40 calls.
+
+Still open for M5 and later:
+
+- **Default-model evals:** the "≥98% schema-valid on default models" item needs an Anthropic key in `.env`. Then run `EVAL_PROVIDER=anthropic EVAL_MODEL=claude-sonnet-5-5 cargo run -p ai-evals --bin evals`, and the same for `claude-haiku-5-5`. The harness was run against a local Ollama model instead.
+- **Fix eval:** the "fixes stop their checks firing" item likewise needs a real model run. The harness is proven by reference fixes in CI.
+- **Gemini:** the `models.list` wrapper is still `TODO(docs)` in `crates/ai/src/providers.rs`.
+- **Prices:** OpenAI and Gemini prices aren't in `crates/ai/prices.toml`, so capped keys there are refused until they are added from each provider's pricing page.

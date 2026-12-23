@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "select id, task, body from ai_requests where scan_id = $1 and status = 'pending' order by created_at limit 20",
+  "query": "select r.id, r.task, r.body from ai_requests r join scans s on s.id = r.scan_id\n         where r.scan_id = $1 and r.status = 'pending' and s.ai_bridge_by = $2\n         order by r.created_at limit 20",
   "describe": {
     "columns": [
       {
@@ -39,6 +39,7 @@
     ],
     "parameters": {
       "Left": [
+        "Uuid",
         "Uuid"
       ]
     },
@@ -48,5 +49,5 @@
       false
     ]
   },
-  "hash": "28b5b643b2dda41e2393288aa1c03b17880606cd41b6919b6518b14756828c2d"
+  "hash": "cc4641a4759b8ebc208dbb2a0d5449945e432bd5568c21dd38ecb17970ccac83"
 }

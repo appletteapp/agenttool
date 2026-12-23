@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "select j.id, j.kind, j.scan_id, j.domain_id from jobs j\n         where (j.status = 'queued' and j.run_after <= now())\n            or (j.status = 'running' and j.locked_at < now() - make_interval(mins => $1::float8::int)\n                and j.attempts < $2)\n         order by j.run_after\n         limit 1\n         for update skip locked",
+  "query": "select j.id, j.kind, j.scan_id, j.domain_id from jobs j\n         where ((j.status = 'queued' and j.run_after <= now())\n            or (j.status = 'running' and j.locked_at < now() - make_interval(mins => $1::float8::int)\n                and j.attempts < $2))\n           and ($3 or j.kind <> 'ai')\n         order by j.run_after\n         limit 1\n         for update skip locked",
   "describe": {
     "columns": [
       {
@@ -51,7 +51,8 @@
     "parameters": {
       "Left": [
         "Float8",
-        "Int4"
+        "Int4",
+        "Bool"
       ]
     },
     "nullable": [
@@ -61,5 +62,5 @@
       true
     ]
   },
-  "hash": "8726e6457435e52ac0cc21920110c8017fa730a4135da549f1565dac9787d0f1"
+  "hash": "71f53440d5f5e35a4be7eaa7bc4f7d147e7598001a407879245a0874f48ec753"
 }

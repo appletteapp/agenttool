@@ -37,8 +37,10 @@ alter table scans
         check (ai_status in ('none', 'queued', 'running', 'waiting_local', 'done', 'failed')),
     add column ai_tokens bigint not null default 0,
     add column ai_cost_micros bigint,
-    -- Set when the holder asks to run the AI pass on their own Ollama.
-    add column ai_bridge_model text;
+    -- Set when the holder asks to run the AI pass on their own Ollama; only
+    -- the person who asked (a user or guest session id) may answer it.
+    add column ai_bridge_model text,
+    add column ai_bridge_by uuid;
 
 create table ai_outputs (
     id              uuid primary key,
@@ -67,6 +69,9 @@ create table ai_usage (
     output_tokens  bigint not null,
     cost_micros    bigint,
     ok             boolean not null,
+    -- A reservation made before the call (worst-case estimate), replaced by
+    -- the real numbers afterwards; one left behind still counts.
+    pending        boolean not null default false,
     created_at     timestamptz not null default now()
 );
 create index ai_usage_key_month on ai_usage (key_id, created_at);
@@ -99,9 +104,13 @@ create unique index jobs_one_ai_per_scan on jobs (scan_id) where kind = 'ai' and
 
 -- Grants and row-level security -------------------------------------------------
 
-grant select, insert, update, delete on workspace_keys, ai_keys, ai_settings, ai_outputs, ai_usage, ai_requests
-    to sealant_app;
-grant usage, select on sequence ai_usage_id_seq to sealant_app;
+-- The app role gets only what the API does with it (security review M4, L4):
+-- usage and outputs are written by the worker and the system pool.
+grant select, insert on workspace_keys to sealant_app;
+grant select, insert, delete on ai_keys to sealant_app;
+grant select, insert, update on ai_settings to sealant_app;
+grant select on ai_outputs, ai_usage to sealant_app;
+grant select, update on ai_requests to sealant_app;
 grant select, insert, update, delete on workspace_keys, ai_keys, ai_settings, ai_outputs, ai_usage, ai_requests
     to sealant_system;
 grant usage, select on sequence ai_usage_id_seq to sealant_system;

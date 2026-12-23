@@ -2,7 +2,7 @@
 //! the report is saved, so a scan never waits on, or fails because of, a model.
 
 use std::{
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -10,7 +10,6 @@ use ai::{
     AiError, Completion, CompletionRequest, Engine, FindingInput, LlmProvider, ModelInfo, Ollama, ProviderId,
     Route, Routes, ScanInput, Source,
     config::{KeyMaterial, ServerAi},
-    engine::{CallRecord, Hooks},
 };
 use async_trait::async_trait;
 use crypto::{Envelope, Sealer};
@@ -20,15 +19,22 @@ use uuid::Uuid;
 
 /// How long the AI pass waits for a user's local Ollama, in total.
 const BRIDGE_WAIT: Duration = Duration::from_secs(8 * 60);
+/// Longest one AI pass may run, kept under the job queue's stale-lock
+/// threshold (12 minutes) so a slow pass is never claimed twice.
+const PASS_LIMIT: Duration = Duration::from_secs(10 * 60);
+/// How often a running pass refreshes its job lock.
+const HEARTBEAT: Duration = Duration::from_secs(60);
 
 pub struct AiConfig {
     pub server: ServerAi,
-    pub master: Option<Sealer>,
+    /// Opens workspace AI keys (SEALANT_AI_KEK). Not the account master key:
+    /// the worker parses hostile sites and never holds that one.
+    pub kek: Option<Sealer>,
 }
 
 /// The workspace's keys, decrypted for this pass only.
-async fn keys(pool: &PgPool, master: Option<&Sealer>, ws: Uuid) -> Vec<KeyMaterial> {
-    let Some(master) = master else {
+async fn keys(pool: &PgPool, kek: Option<&Sealer>, ws: Uuid) -> Vec<KeyMaterial> {
+    let Some(master) = kek else {
         return vec![];
     };
     let Ok(mut c) = pool.acquire().await else {
@@ -55,75 +61,6 @@ async fn keys(pool: &PgPool, master: Option<&Sealer>, ws: Uuid) -> Vec<KeyMateri
         .collect()
 }
 
-/// Spending caps and usage records.
-struct DbHooks {
-    pool: PgPool,
-    scan_id: Uuid,
-    workspace_id: Option<Uuid>,
-    totals: Mutex<(i64, Option<i64>)>,
-}
-
-#[async_trait]
-impl Hooks for DbHooks {
-    async fn before_call(&self, route: &Route) -> Result<(), String> {
-        let Some(key_id) = route.key_id.as_deref().and_then(|k| Uuid::parse_str(k).ok()) else {
-            return Ok(());
-        };
-        let (Some(ws), Ok(mut c)) = (self.workspace_id, self.pool.acquire().await) else {
-            return Ok(());
-        };
-        let cap = db::ai::key(&mut c, ws, key_id)
-            .await
-            .ok()
-            .flatten()
-            .and_then(|k| k.monthly_cap_micros);
-        if let Some(cap) = cap {
-            let spent = db::ai::month_spend(&mut c, key_id).await.unwrap_or(i64::MAX);
-            if spent >= cap {
-                return Err("this key reached its monthly spending cap".into());
-            }
-        }
-        Ok(())
-    }
-
-    async fn record(&self, call: CallRecord) {
-        let cost = ai::prices::cost_micros(call.provider, &call.model, call.usage);
-        let tokens = i64::try_from(call.usage.input_tokens + call.usage.output_tokens).unwrap_or(i64::MAX);
-        if let Ok(mut t) = self.totals.lock() {
-            t.0 = t.0.saturating_add(tokens);
-            // Unknown cost for any call makes the total unknown.
-            t.1 = match (t.1, cost) {
-                (Some(a), Some(b)) => Some(a + b),
-                _ => None,
-            };
-        }
-        let Ok(mut c) = self.pool.acquire().await else {
-            return;
-        };
-        let key_id = call.key_id.as_deref().and_then(|k| Uuid::parse_str(k).ok());
-        let r = db::ai::record_usage(
-            &mut c,
-            db::ai::UsageRow {
-                workspace_id: self.workspace_id,
-                scan_id: Some(self.scan_id),
-                key_id,
-                task: call.task.as_str(),
-                provider: call.provider.as_str(),
-                model: &call.model,
-                source: call.source.as_str(),
-                input_tokens: i64::try_from(call.usage.input_tokens).unwrap_or(i64::MAX),
-                output_tokens: i64::try_from(call.usage.output_tokens).unwrap_or(i64::MAX),
-                cost_micros: cost,
-                ok: call.ok,
-            },
-        )
-        .await;
-        if let Err(e) = r {
-            tracing::warn!(error = %e, "could not record AI usage");
-        }
-    }
-}
-
 /// The user's Ollama, reached through their open report tab: each request
 /// is written to `ai_requests`, the tab runs it against localhost:11434 and
 /// posts the reply, and we read it back. Replies are validated like any
@@ -132,6 +69,8 @@ pub struct Bridge {
     pool: PgPool,
     scan_id: Uuid,
     deadline: Instant,
+    /// One request at a time per scan: the tab runs them one by one anyway.
+    one_at_a_time: tokio::sync::Mutex<()>,
 }
 
 #[async_trait]
@@ -145,25 +84,31 @@ impl LlmProvider for Bridge {
     }
 
     async fn complete(&self, req: CompletionRequest) -> Result<Completion, AiError> {
+        let _turn = self.one_at_a_time.lock().await;
         let db_err = |e: db::SqlxError| AiError::Config(e.to_string());
-        let mut c = self.pool.acquire().await.map_err(db_err)?;
-        let id = db::ai::bridge_request(&mut c, self.scan_id, &req.schema_name, &Ollama::body(&req))
-            .await
-            .map_err(db_err)?;
-        db::ai::set_status(&mut c, self.scan_id, "waiting_local")
-            .await
-            .map_err(db_err)?;
+        let id = {
+            let mut c = self.pool.acquire().await.map_err(db_err)?;
+            let id = db::ai::bridge_request(&mut c, self.scan_id, &req.schema_name, &Ollama::body(&req))
+                .await
+                .map_err(db_err)?;
+            db::ai::set_status(&mut c, self.scan_id, "waiting_local")
+                .await
+                .map_err(db_err)?;
+            id
+        };
         loop {
+            if Instant::now() >= self.deadline {
+                return Err(AiError::Waiting);
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            // A connection per poll, never held while waiting.
+            let mut c = self.pool.acquire().await.map_err(db_err)?;
             if let Some(reply) = db::ai::bridge_reply(&mut c, id).await.map_err(db_err)? {
                 db::ai::set_status(&mut c, self.scan_id, "running")
                     .await
                     .map_err(db_err)?;
                 return Ollama::parse(&reply);
             }
-            if Instant::now() >= self.deadline {
-                return Err(AiError::Waiting);
-            }
-            tokio::time::sleep(Duration::from_secs(1)).await;
         }
     }
 }
@@ -182,13 +127,30 @@ fn stack_names(stack: Option<&Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Keeps the job's lock fresh until dropped.
+async fn heartbeat(pool: &PgPool, job_id: i64) {
+    loop {
+        tokio::time::sleep(HEARTBEAT).await;
+        if let Err(e) = db::worker::touch(pool, job_id).await {
+            tracing::warn!(error = %e, "could not refresh the AI job lock");
+        }
+    }
+}
+
 pub async fn run(pool: &PgPool, cfg: &AiConfig, job_id: i64, scan_id: Uuid) {
-    let result = pass(pool, cfg, scan_id).await;
+    let result = tokio::select! {
+        r = tokio::time::timeout(PASS_LIMIT, pass(pool, cfg, scan_id)) => r,
+        () = heartbeat(pool, job_id) => unreachable_heartbeat(),
+    };
     let (status, tokens, cost) = match result {
-        Ok((tokens, cost)) => ("done", tokens, cost),
-        Err(e) => {
+        Ok(Ok((tokens, cost))) => ("done", tokens, cost),
+        Ok(Err(e)) => {
             tracing::warn!(scan = %scan_id, error = %e, "AI pass failed");
-            ("failed", 0, Some(0))
+            ("failed", 0, None)
+        }
+        Err(_) => {
+            tracing::warn!(scan = %scan_id, "AI pass hit its time limit");
+            ("failed", 0, None)
         }
     };
     if let Ok(mut c) = pool.acquire().await {
@@ -197,6 +159,11 @@ pub async fn run(pool: &PgPool, cfg: &AiConfig, job_id: i64, scan_id: Uuid) {
             tracing::warn!(scan = %scan_id, error = %e, "could not finish AI job");
         }
     }
+}
+
+/// `heartbeat` loops forever; this only satisfies the select's types.
+fn unreachable_heartbeat() -> Result<Result<(i64, Option<i64>), db::SqlxError>, tokio::time::error::Elapsed> {
+    Ok(Ok((0, None)))
 }
 
 async fn pass(pool: &PgPool, cfg: &AiConfig, scan_id: Uuid) -> Result<(i64, Option<i64>), db::SqlxError> {
@@ -234,6 +201,7 @@ async fn pass(pool: &PgPool, cfg: &AiConfig, scan_id: Uuid) -> Result<(i64, Opti
                 pool: pool.clone(),
                 scan_id,
                 deadline: Instant::now() + BRIDGE_WAIT,
+                one_at_a_time: tokio::sync::Mutex::new(()),
             }),
             model: model.to_owned(),
             source: Source::Bridge,
@@ -243,18 +211,18 @@ async fn pass(pool: &PgPool, cfg: &AiConfig, scan_id: Uuid) -> Result<(i64, Opti
         let mut c = pool.acquire().await?;
         let settings = db::ai::settings(&mut c, ws).await?;
         drop(c);
-        let keys = keys(pool, cfg.master.as_ref(), ws).await;
+        let keys = keys(pool, cfg.kek.as_ref(), ws).await;
         ai::config::routes(&settings.routes, settings.off_cloud, &keys, &cfg.server)
     } else {
         // Guests: rules only, unless they run their own Ollama (above).
         Routes::default()
     };
-    let hooks = Arc::new(DbHooks {
-        pool: pool.clone(),
-        scan_id,
-        workspace_id: scan.workspace_id,
-        totals: Mutex::new((0, Some(0))),
-    });
+    let hooks = Arc::new(db::ai::UsageHooks::new(
+        pool.clone(),
+        scan.workspace_id,
+        Some(scan_id),
+        cfg.server.platform_monthly_tokens,
+    ));
     let outputs = Engine::new(routes, hooks.clone()).run(&input).await;
     let mut c = pool.acquire().await?;
     for o in &outputs.items {
@@ -273,21 +241,20 @@ async fn pass(pool: &PgPool, cfg: &AiConfig, scan_id: Uuid) -> Result<(i64, Opti
         )
         .await?;
     }
-    let totals = hooks.totals.lock().map(|t| *t).unwrap_or((0, None));
-    Ok(totals)
+    Ok(hooks.totals())
 }
 
 /// What the server offers, from the environment.
 pub fn config_from_env(dns: Arc<dyn safe_http::Dns>, ua: &str) -> anyhow::Result<AiConfig> {
-    let master = match std::env::var("SEALANT_MASTER_KEY").ok().filter(|v| !v.is_empty()) {
+    let kek = match std::env::var("SEALANT_AI_KEK").ok().filter(|v| !v.is_empty()) {
         Some(k) => Some(Sealer::from_base64(&k)?),
         None => {
-            tracing::warn!("SEALANT_MASTER_KEY is not set: workspace AI keys can't be used");
+            tracing::warn!("SEALANT_AI_KEK is not set: workspace AI keys can't be used");
             None
         }
     };
     Ok(AiConfig {
         server: ServerAi::from_env(dns, ua)?,
-        master,
+        kek,
     })
 }

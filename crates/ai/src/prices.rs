@@ -40,6 +40,21 @@ pub fn cost_micros(provider: ProviderId, model: &str, usage: Usage) -> Option<i6
     Some(micros.round() as i64)
 }
 
+/// Worst-case cost of a request before it's sent: its estimated input and
+/// all the output it may produce. `None` when the model's price isn't known.
+pub fn estimate_micros(provider: ProviderId, req: &crate::CompletionRequest) -> Option<i64> {
+    let total = crate::engine::estimate_tokens(req);
+    let output = u64::from(req.max_tokens);
+    cost_micros(
+        provider,
+        &req.model,
+        Usage {
+            input_tokens: total.saturating_sub(output),
+            output_tokens: output,
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

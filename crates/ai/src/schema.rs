@@ -105,7 +105,10 @@ fn validate_at(s: &Value, v: &Value, path: &str) -> Result<(), String> {
     if let (Some(obj), Some(props)) = (v.as_object(), s.get("properties").and_then(Value::as_object)) {
         for k in obj.keys() {
             if !props.contains_key(k) {
-                return Err(format!("{path} has an unexpected property {k}"));
+                // Not the property's name: it's model-chosen text, and this
+                // message goes back to the model outside the fence.
+                let _ = k;
+                return Err(format!("{path} has a property the schema doesn't allow"));
             }
         }
         for (k, sub) in props {

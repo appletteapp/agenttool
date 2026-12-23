@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "update ai_usage set input_tokens = $2, output_tokens = $3, cost_micros = $4, ok = $5, pending = false\n                 where id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "09f43192b2f882a9a129ba5da0dc36f6820b5a785e239627f9b6733d2db23274"
+}

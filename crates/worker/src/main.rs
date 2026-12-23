@@ -293,8 +293,15 @@ async fn main() -> anyhow::Result<()> {
         worker_id: format!("{}-{}", std::process::id(), Uuid::now_v7()),
     });
 
-    tracing::info!(concurrency, "worker started");
+    // AI passes get their own few slots, so slow models (or a user who never
+    // answers the browser bridge) can't hold up scans.
+    let ai_concurrency: usize = std::env::var("AI_CONCURRENCY")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(2);
+    tracing::info!(concurrency, ai_concurrency, "worker started");
     let slots = Arc::new(Semaphore::new(concurrency));
+    let ai_slots = Arc::new(Semaphore::new(ai_concurrency));
     let mut cleanup = tokio::time::interval(Duration::from_secs(600));
     let shutdown = shutdown_signal();
     tokio::pin!(shutdown);
@@ -313,7 +320,8 @@ async fn main() -> anyhow::Result<()> {
             }
             permit = slots.clone().acquire_owned() => {
                 let Ok(permit) = permit else { break };
-                match q::claim(&state.pool, &state.worker_id).await {
+                let ai_permit = ai_slots.clone().try_acquire_owned().ok();
+                match q::claim(&state.pool, &state.worker_id, ai_permit.is_some()).await {
                     Ok(Some(q::Claimed::Scan(claimed))) => {
                         let state = state.clone();
                         tokio::spawn(async move {
@@ -329,10 +337,12 @@ async fn main() -> anyhow::Result<()> {
                         });
                     }
                     Ok(Some(q::Claimed::Ai { job_id, scan_id })) => {
+                        // Runs on its AI slot; the scan slot is free again at once.
+                        drop(permit);
                         let state = state.clone();
                         tokio::spawn(async move {
                             ai_pass::run(&state.pool, &state.ai, job_id, scan_id).await;
-                            drop(permit);
+                            drop(ai_permit);
                         });
                     }
                     Ok(None) => tokio::time::sleep(POLL).await,

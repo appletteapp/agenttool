@@ -36,6 +36,9 @@ pub struct ServerAi {
     pub ollama: Option<(Arc<Ollama>, String)>,
     /// Sealant's own Anthropic key, when SEALANT_PLATFORM_AI=on.
     pub platform_anthropic: Option<String>,
+    /// Platform AI tokens one workspace may use per month
+    /// (SEALANT_PLATFORM_MONTHLY_TOKENS, default 1,000,000) until M6 credits.
+    pub platform_monthly_tokens: i64,
 }
 
 impl ServerAi {
@@ -72,10 +75,14 @@ impl ServerAi {
         } else {
             None
         };
+        let platform_monthly_tokens = env("SEALANT_PLATFORM_MONTHLY_TOKENS")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1_000_000);
         Ok(Self {
             client: Some(client),
             ollama,
             platform_anthropic,
+            platform_monthly_tokens,
         })
     }
 

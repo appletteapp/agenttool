@@ -76,6 +76,8 @@ pub struct Limits {
     pub per_ip: Window,
     /// "Ask about this report" and key tests, per user: 30 an hour.
     pub ask: Window,
+    /// Re-running a report's AI pass, per user or guest: 5 an hour.
+    pub rerun: Window,
 }
 
 impl Default for Limits {
@@ -86,6 +88,7 @@ impl Default for Limits {
             sends_per_address: Window::new(20, Duration::from_secs(86_400)),
             per_ip: Window::new(30, Duration::from_secs(600)),
             ask: Window::new(30, Duration::from_secs(3600)),
+            rerun: Window::new(5, Duration::from_secs(3600)),
         }
     }
 }
@@ -101,6 +104,7 @@ impl Limits {
             sends_per_address: w(),
             per_ip: w(),
             ask: w(),
+            rerun: w(),
         }
     }
 }

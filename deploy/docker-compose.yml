@@ -55,6 +55,7 @@ services:
       TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:?set TURNSTILE_SITE_KEY in .env}
       TURNSTILE_SECRET: ${TURNSTILE_SECRET:?set TURNSTILE_SECRET in .env}
       SEALANT_MASTER_KEY: ${SEALANT_MASTER_KEY:?set SEALANT_MASTER_KEY in .env}
+      SEALANT_AI_KEK: ${SEALANT_AI_KEK:?set SEALANT_AI_KEK in .env}
       RESEND_API_KEY: ${RESEND_API_KEY:?set RESEND_API_KEY in .env}
       MAIL_FROM: ${MAIL_FROM:?set MAIL_FROM in .env}
       GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
@@ -86,8 +87,9 @@ services:
       SEALANT_PUBLIC_DOMAIN: ${SEALANT_PUBLIC_DOMAIN:-sealant.example}
       CHROMIUM_WS: http://chromium:9222
       EGRESS_PROXY: egress:3128
-      # Opens workspace AI keys (envelope encryption).
-      SEALANT_MASTER_KEY: ${SEALANT_MASTER_KEY:?set SEALANT_MASTER_KEY in .env}
+      # Opens workspace AI keys (envelope encryption). Not SEALANT_MASTER_KEY:
+      # the worker parses hostile sites and never holds the account key.
+      SEALANT_AI_KEK: ${SEALANT_AI_KEK:?set SEALANT_AI_KEK in .env}
       # Self-hosted Ollama: set OLLAMA_URL=http://ollama:11434 and run with --profile ollama.
       OLLAMA_URL: ${OLLAMA_URL:-}
       OLLAMA_MODEL: ${OLLAMA_MODEL:-}

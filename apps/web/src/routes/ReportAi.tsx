@@ -217,7 +217,7 @@ export class FixPromptTabs extends Component<{ o: AiOutput }, PromptState> {
               <CopyIcon size={16} aria-hidden="true" /> Copy prompt
             </Button>
             <span role="status" className="text-sm text-muted">
-              {copied ? "Copied." : ""}
+              {copied ? "Copied." : o.source === "rules" ? "" : "Written by AI from your scan. Read it before you paste it."}
             </span>
           </div>
         </div>
@@ -290,7 +290,10 @@ export const LocalModelPanel = observer(
             this site can reach it, then keep this tab open while it works:
           </p>
           <pre className="mt-2 overflow-auto rounded-input border border-rule bg-page p-2 font-mono text-xs">{`OLLAMA_ORIGINS=${origin} ollama serve`}</pre>
-          <p className="mt-1 text-sm text-muted">Your browser may ask to allow access to devices on your local network.</p>
+          <p className="mt-1 text-sm text-muted">
+            Your browser may ask to allow access to devices on your local network. Set OLLAMA_ORIGINS to this site only, never
+            to *, which lets any website use your models.
+          </p>
           <form className="mt-3 flex flex-wrap items-end gap-3" onSubmit={this.submit}>
             <Input
               id="local-model"
