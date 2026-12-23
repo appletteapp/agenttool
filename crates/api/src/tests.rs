@@ -991,13 +991,13 @@ fn code_for(setup_key: &str) -> String {
         .to_string()
 }
 
-async fn enable_2fa(a: &mut Agent) -> (String, Vec<String>) {
+/// Turns 2FA on; returns the setup key, the recovery codes and the code used.
+async fn enable_2fa_with_code(a: &mut Agent) -> (String, Vec<String>, String) {
     let setup = a.post("/api/auth/totp/setup", json!({})).await;
     assert_eq!(setup.status, StatusCode::OK, "{}", setup.raw);
     let key = setup.body["setup_key"].as_str().unwrap().to_owned();
-    let r = a
-        .post("/api/auth/totp/enable", json!({ "code": code_for(&key) }))
-        .await;
+    let used = code_for(&key);
+    let r = a.post("/api/auth/totp/enable", json!({ "code": used })).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.raw);
     let codes = r.body["recovery_codes"]
         .as_array()
@@ -1005,6 +1005,11 @@ async fn enable_2fa(a: &mut Agent) -> (String, Vec<String>) {
         .iter()
         .map(|c| c.as_str().unwrap().to_owned())
         .collect();
+    (key, codes, used)
+}
+
+async fn enable_2fa(a: &mut Agent) -> (String, Vec<String>) {
+    let (key, codes, _) = enable_2fa_with_code(a).await;
     (key, codes)
 }
 
@@ -1020,7 +1025,7 @@ async fn every_sign_in_path_goes_through_the_2fa_gate(pool: PgPool) {
         )
         .await;
     assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.raw);
-    let (key, recovery) = enable_2fa(&mut a).await;
+    let (_, recovery, used) = enable_2fa_with_code(&mut a).await;
     assert_eq!(recovery.len(), 10);
 
     // Password sign-in: pending until the second factor.
@@ -1034,11 +1039,9 @@ async fn every_sign_in_path_goes_through_the_2fa_gate(pool: PgPool) {
     assert_eq!(r.body["mfa_required"], true, "{}", r.raw);
     assert_eq!(b.me().await["mfa_required"], true);
     assert_eq!(b.get("/api/workspaces").await.status, StatusCode::UNAUTHORIZED);
-    // The code that enabled 2FA was for this time step; it can't be replayed.
-    let same_step = code_for(&key);
-    let r = b
-        .post("/api/auth/totp/verify", json!({ "code": same_step }))
-        .await;
+    // The exact code that enabled 2FA can't be replayed, even if a new
+    // 30-second step has started since (it still falls within the skew).
+    let r = b.post("/api/auth/totp/verify", json!({ "code": used })).await;
     assert_eq!(
         r.status,
         StatusCode::BAD_REQUEST,
