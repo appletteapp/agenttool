@@ -50,6 +50,11 @@ async fn state(pool: &PgPool, oauth: oauth::Providers) -> AppState {
         app_origin: ORIGIN.into(),
         trusted_proxy: None,
         streams: crate::scans::StreamLimits::default(),
+        // No network: provider hosts don't resolve in the test DNS.
+        ai: ai::config::ServerAi {
+            client: Some(Client::builder(Arc::new(dns())).build().unwrap()),
+            ..Default::default()
+        },
     }
 }
 
@@ -637,8 +642,47 @@ async fn user_b_cannot_reach_user_as_objects_by_id(pool: PgPool) {
         .await;
     assert_eq!(invite.status, StatusCode::NO_CONTENT);
     let a_user = me_a["user"]["id"].as_str().unwrap();
+    let key = a
+        .post(
+            &format!("/api/workspaces/{team}/ai/keys"),
+            json!({ "provider": "anthropic", "key": "sk-ant-test-0000000000001234" }),
+        )
+        .await;
+    assert_eq!(key.status, StatusCode::CREATED, "{}", key.raw);
+    let kid = key.body["id"].as_str().unwrap().to_owned();
+    let rid = uuid::Uuid::now_v7();
 
     let probes = [
+        ("GET", format!("/api/scans/{scan_id}/ai"), None),
+        ("POST", format!("/api/scans/{scan_id}/ai"), Some(json!({}))),
+        ("GET", format!("/api/scans/{scan_id}/ai/requests"), None),
+        (
+            "POST",
+            format!("/api/scans/{scan_id}/ai/requests/{rid}"),
+            Some(json!({})),
+        ),
+        (
+            "POST",
+            format!("/api/scans/{scan_id}/ask"),
+            Some(json!({ "question": "what?" })),
+        ),
+        ("GET", format!("/api/workspaces/{team}/ai"), None),
+        (
+            "PUT",
+            format!("/api/workspaces/{team}/ai"),
+            Some(json!({ "off_cloud": true, "routes": {} })),
+        ),
+        (
+            "POST",
+            format!("/api/workspaces/{team}/ai/keys"),
+            Some(json!({ "provider": "openai", "key": "sk-test-000000000000" })),
+        ),
+        ("DELETE", format!("/api/workspaces/{team}/ai/keys/{kid}"), None),
+        (
+            "POST",
+            format!("/api/workspaces/{team}/ai/keys/{kid}/test"),
+            Some(json!({})),
+        ),
         ("GET", format!("/api/scans/{scan_id}"), None),
         ("GET", format!("/api/scans/{scan_id}/events"), None),
         ("POST", format!("/api/scans/{scan_id}/cancel"), Some(json!({}))),
@@ -1409,4 +1453,163 @@ async fn every_table_the_app_role_can_reach_forces_row_level_security(pool: PgPo
             "{t} is reachable by sealant_app without FORCE ROW LEVEL SECURITY"
         );
     }
+}
+
+// AI (M4) --------------------------------------------------------------------------
+
+#[sqlx::test(migrator = "db::MIGRATOR")]
+async fn ai_keys_are_sealed_and_only_their_last_four_shown(pool: PgPool) {
+    let app = test_app(&pool).await;
+    let mut a = Agent::new(&app, "198.51.100.30");
+    let me = sign_up(&mut a, &pool, "keys@example.com").await;
+    let ws = Agent::personal(&me);
+    let secret = "sk-ant-api03-SECRETSECRETSECRET-wxyz";
+    let r = a
+        .post(
+            &format!("/api/workspaces/{ws}/ai/keys"),
+            json!({ "provider": "anthropic", "label": "Mine", "key": secret, "monthly_cap_usd": 5.0 }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.raw);
+    assert_eq!(r.body["last4"], "wxyz");
+    assert_eq!(r.body["monthly_cap_micros"], 5_000_000);
+    assert!(!r.raw.contains("SECRET"));
+    let kid = r.body["id"].as_str().unwrap().to_owned();
+
+    let got = a.get(&format!("/api/workspaces/{ws}/ai")).await;
+    assert_eq!(got.status, StatusCode::OK);
+    assert!(!got.raw.contains("SECRET"), "{}", got.raw);
+    assert_eq!(got.body["keys"][0]["last4"], "wxyz");
+    assert_eq!(got.body["anthropic_defaults"]["triage"][0], "claude-haiku-5-5");
+
+    // Stored sealed: neither the key nor its body appears in the row.
+    let sealed: Vec<u8> = sqlx::query_scalar("select sealed from ai_keys")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(!String::from_utf8_lossy(&sealed).contains("SECRET"));
+
+    // Compatible base URLs must be public https.
+    for bad in [
+        "http://127.0.0.1:11434/v1",
+        "https://10.0.0.5/v1",
+        "http://api.example.com/v1",
+    ] {
+        let r = a
+            .post(
+                &format!("/api/workspaces/{ws}/ai/keys"),
+                json!({ "provider": "openai_compatible", "base_url": bad, "key": "k-0000000000" }),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{bad}: {}", r.raw);
+    }
+    // Settings may only name this workspace's keys and valid models.
+    let bad = a
+        .req(
+            "PUT",
+            &format!("/api/workspaces/{ws}/ai"),
+            Some(json!({ "off_cloud": false, "routes": { "summary": [{ "key": uuid::Uuid::now_v7().to_string(), "model": "m" }] } })),
+        )
+        .await;
+    assert_eq!(bad.status, StatusCode::BAD_REQUEST);
+    let ok = a
+        .req(
+            "PUT",
+            &format!("/api/workspaces/{ws}/ai"),
+            Some(json!({ "off_cloud": true, "routes": { "summary": [{ "key": kid, "model": "claude-sonnet-5-5" }] } })),
+        )
+        .await;
+    assert_eq!(ok.status, StatusCode::NO_CONTENT, "{}", ok.raw);
+    assert_eq!(
+        a.get(&format!("/api/workspaces/{ws}/ai")).await.body["off_cloud"],
+        true
+    );
+
+    // Test connection fails cleanly without network, and never echoes the key.
+    let t = a
+        .post(&format!("/api/workspaces/{ws}/ai/keys/{kid}/test"), json!({}))
+        .await;
+    assert_eq!(t.status, StatusCode::OK);
+    assert_eq!(t.body["ok"], false);
+    assert!(!t.raw.contains("SECRET"));
+
+    assert_eq!(
+        a.req("DELETE", &format!("/api/workspaces/{ws}/ai/keys/{kid}"), None)
+            .await
+            .status,
+        StatusCode::NO_CONTENT
+    );
+    let actions: Vec<String> =
+        sqlx::query_scalar("select action from audit_log where action like 'ai.%' order by id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(actions, ["ai.key_added", "ai.settings_changed", "ai.key_removed"]);
+}
+
+#[sqlx::test(migrator = "db::MIGRATOR")]
+async fn guests_can_rerun_ai_on_their_own_ollama_once_at_a_time(pool: PgPool) {
+    let app = test_app(&pool).await;
+    let mut g = Agent::new(&app, "198.51.100.40");
+    g.guest().await;
+    let id = scan(&mut g, "https://site.example", None).await.body["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let early = g
+        .post(
+            &format!("/api/scans/{id}/ai"),
+            json!({ "bridge_model": "qwen3:14b" }),
+        )
+        .await;
+    assert_eq!(early.status, StatusCode::BAD_REQUEST, "not finished yet");
+    sqlx::query("update scans set status = 'done' where id = $1::uuid")
+        .bind(&id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let bad = g
+        .post(&format!("/api/scans/{id}/ai"), json!({ "bridge_model": "../x" }))
+        .await;
+    assert_eq!(bad.status, StatusCode::BAD_REQUEST);
+    let r = g
+        .post(
+            &format!("/api/scans/{id}/ai"),
+            json!({ "bridge_model": "qwen3:14b" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.raw);
+    let again = g
+        .post(
+            &format!("/api/scans/{id}/ai"),
+            json!({ "bridge_model": "qwen3:14b" }),
+        )
+        .await;
+    assert_eq!(again.status, StatusCode::TOO_MANY_REQUESTS);
+    let ai = g.get(&format!("/api/scans/{id}/ai")).await;
+    assert_eq!(ai.body["status"], "queued");
+    assert_eq!(ai.body["bridge_model"], "qwen3:14b");
+
+    // A request id that isn't pending for this scan can't be answered.
+    let rid = uuid::Uuid::now_v7();
+    let r = g
+        .post(
+            &format!("/api/scans/{id}/ai/requests/{rid}"),
+            json!({ "message": {} }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    // Oversized replies are refused before parsing.
+    let big = json!({ "message": { "content": "x".repeat(300 * 1024) } });
+    let r = g.post(&format!("/api/scans/{id}/ai/requests/{rid}"), big).await;
+    assert!(
+        matches!(r.status, StatusCode::BAD_REQUEST | StatusCode::PAYLOAD_TOO_LARGE),
+        "{}",
+        r.status
+    );
+    // Guests can't use Ask: it runs on a workspace's own models.
+    let r = g
+        .post(&format!("/api/scans/{id}/ask"), json!({ "question": "Why?" }))
+        .await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
 }

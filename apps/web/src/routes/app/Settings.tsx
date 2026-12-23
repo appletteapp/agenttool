@@ -5,6 +5,7 @@ import { Input } from "../../components/Input";
 import { Panel } from "../../components/Panel";
 import { api, ApiError, type AuditRow, type Invitation, type Member, type Role, type SessionInfo, type Workspace } from "../../lib/api";
 import type { SessionStore } from "../../stores/SessionStore";
+import { AiSettingsPanel } from "./AiSettings";
 
 const msg = (e: unknown, fallback: string) => (e instanceof ApiError ? e.message : fallback);
 const ROLES: Role[] = ["owner", "admin", "member", "viewer"];
@@ -428,6 +429,7 @@ export const SettingsPage = observer(
           <PasswordPanel hasPassword={session.me?.user?.has_password ?? false} />
           <SessionsPanel />
           <WorkspacePanel ws={ws} session={session} />
+          {ws.role === "viewer" ? null : <AiSettingsPanel ws={ws} />}
         </div>
       );
     }

@@ -48,6 +48,15 @@ test.describe("guest quick check", () => {
     // Nothing from the planted .env reaches the browser.
     expect(await page.content()).not.toContain("sk_live_");
     await expect(page.getByTestId("stack")).toContainText("Built with Express");
+
+    // AI is off for guests: the report still has rule-based fix prompts for every builder.
+    await page.getByRole("button", { name: "No Content-Security-Policy header" }).click();
+    const prompts = page.getByTestId("fix-prompts");
+    await expect(prompts).toBeVisible({ timeout: 30_000 });
+    await prompts.getByRole("tab", { name: "Claude Code" }).click();
+    await expect(prompts.getByRole("tabpanel")).toContainText("express.vuln-lab.test");
+    await expect(prompts).toContainText("Rule-based text");
+    await expect(page.getByText("Use your own Ollama")).toBeVisible();
   });
 
   test("refuses a private address with a clear message", async ({ page }) => {

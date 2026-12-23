@@ -1,6 +1,7 @@
 //! Sealant HTTP API. Never touches target sites: only the worker does.
 
 mod account;
+mod ai_routes;
 mod auth;
 mod error;
 mod guest;
@@ -52,6 +53,8 @@ pub struct AppState {
     /// Address of the reverse proxy whose X-Forwarded-For we trust.
     pub trusted_proxy: Option<std::net::IpAddr>,
     pub streams: scans::StreamLimits,
+    /// Cloud provider client, self-hosted Ollama and platform key (docs/AI.md).
+    pub ai: ai::config::ServerAi,
 }
 
 pub type AppStateRef = Arc<AppState>;
@@ -102,7 +105,18 @@ pub fn app(state: AppStateRef) -> Router {
         .route("/scans", post(scans::create))
         .route("/scans/{id}", get(scans::get))
         .route("/scans/{id}/events", get(scans::events))
-        .route("/scans/{id}/cancel", post(scans::cancel));
+        .route("/scans/{id}/cancel", post(scans::cancel))
+        .route("/scans/{id}/ai", get(ai_routes::get).post(ai_routes::rerun))
+        .route("/scans/{id}/ai/requests", get(ai_routes::bridge_pending))
+        .route("/scans/{id}/ai/requests/{rid}", post(ai_routes::bridge_answer))
+        .route("/scans/{id}/ask", post(ai_routes::ask))
+        .route(
+            "/workspaces/{ws}/ai",
+            get(ai_routes::settings).put(ai_routes::put_settings),
+        )
+        .route("/workspaces/{ws}/ai/keys", post(ai_routes::add_key))
+        .route("/workspaces/{ws}/ai/keys/{id}", delete(ai_routes::delete_key))
+        .route("/workspaces/{ws}/ai/keys/{id}/test", post(ai_routes::test_key));
     let api = lab_routes(api).layer(middleware::from_fn_with_state(state.clone(), same_origin_writes));
     Router::new()
         .route("/healthz", get(healthz))
@@ -211,6 +225,7 @@ async fn main() -> anyhow::Result<()> {
     .context("connect to database")?;
 
     let dns: Arc<dyn Dns> = Arc::new(HickoryDns::from_system()?);
+    let dns_ai = dns.clone();
     let app_origin = env("APP_ORIGIN").context("APP_ORIGIN is required, e.g. http://127.0.0.1:5173")?;
     let sealer = crypto::Sealer::from_base64(
         &env("SEALANT_MASTER_KEY").context("SEALANT_MASTER_KEY is required: 32 random bytes, base64")?,
@@ -259,6 +274,7 @@ async fn main() -> anyhow::Result<()> {
         turnstile_site_key: env("TURNSTILE_SITE_KEY").unwrap_or_default(),
         app_origin,
         streams: scans::StreamLimits::default(),
+        ai: ai::config::ServerAi::from_env(dns_ai, "Sealant/1.0")?,
         trusted_proxy: env("TRUSTED_PROXY")
             .map(|v| v.parse())
             .transpose()

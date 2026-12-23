@@ -1,0 +1,503 @@
+# 50 golden findings for the AI evals (docs/AI.md "Quality and cost").
+# Two variants of each of 25 common findings, on different hosted sites.
+# `facts`: phrases a good explanation or fix should mention; `a|b` means either.
+
+[[finding]]
+check_id = "web.headers.csp"
+title = "No Content-Security-Policy header"
+severity = "medium"
+location = "https://notes-app.lovable.app/"
+evidence = "GET https://notes-app.lovable.app/ returned no Content-Security-Policy header."
+impact = "If anyone finds a way to inject script into a page, nothing stops it running."
+fix = "Send a Content-Security-Policy header. Start with \"default-src 'self'; frame-ancestors 'none'; base-uri 'none'\"."
+facts = ["content-security-policy|csp", "script"]
+
+[[finding]]
+check_id = "web.headers.frame_ancestors"
+title = "Pages can be framed by other sites"
+severity = "low"
+location = "https://shop-demo.vercel.app/"
+evidence = "No X-Frame-Options and no CSP frame-ancestors on https://shop-demo.vercel.app/."
+impact = "Another site can load your pages in a hidden frame and trick users into clicking (clickjacking)."
+fix = "Send Content-Security-Policy: frame-ancestors 'none' (or X-Frame-Options: DENY)."
+facts = ["frame", "clickjacking|click"]
+
+[[finding]]
+check_id = "web.headers.x_content_type_options"
+title = "Missing X-Content-Type-Options: nosniff"
+severity = "low"
+location = "https://my-saas.bolt.host/"
+evidence = "GET https://my-saas.bolt.host/ has no X-Content-Type-Options header."
+impact = "Browsers may guess a file's type and run an uploaded file as script."
+fix = "Send X-Content-Type-Options: nosniff on every response."
+facts = ["nosniff", "type"]
+
+[[finding]]
+check_id = "web.headers.referrer_policy"
+title = "No safe Referrer-Policy"
+severity = "low"
+location = "https://notes-app.lovable.app/"
+evidence = "No Referrer-Policy header on https://notes-app.lovable.app/."
+impact = "Full page addresses, including tokens in them, can leak to other sites through the Referer header."
+fix = "Send Referrer-Policy: strict-origin-when-cross-origin."
+facts = ["referrer|referer"]
+
+[[finding]]
+check_id = "web.headers.permissions_policy"
+title = "No Permissions-Policy header"
+severity = "low"
+location = "https://shop-demo.vercel.app/"
+evidence = "No Permissions-Policy header on https://shop-demo.vercel.app/."
+impact = "Embedded third-party content can ask for the camera, microphone or location."
+fix = "Send a Permissions-Policy header that turns off features you don't use, such as camera=(), microphone=(), geolocation=()."
+facts = ["permissions-policy|permissions policy", "camera|microphone|geolocation"]
+
+[[finding]]
+check_id = "web.hsts"
+title = "No HSTS header"
+severity = "medium"
+location = "https://my-saas.bolt.host/"
+evidence = "No Strict-Transport-Security header on the home page https://my-saas.bolt.host/."
+impact = "Browsers will still try plain HTTP first, which an attacker on the same network can intercept."
+fix = "Send Strict-Transport-Security: max-age=31536000; includeSubDomains on every HTTPS response."
+facts = ["strict-transport-security|hsts", "https"]
+
+[[finding]]
+check_id = "web.cors"
+title = "Any website can read logged-in responses (CORS)"
+severity = "high"
+location = "https://notes-app.lovable.app/"
+evidence = "Request Origin: https://cors-probe.sealant.invalid\nAccess-Control-Allow-Origin: https://cors-probe.sealant.invalid\nAccess-Control-Allow-Credentials: true"
+impact = "A page on any other site can make requests as your logged-in users and read the answers."
+fix = "Only send Access-Control-Allow-Origin for an explicit list of your own origins."
+facts = ["origin", "credential|cookie|logged"]
+
+[[finding]]
+check_id = "secrets.exposed_files"
+title = "Public environment file: /.env"
+severity = "critical"
+location = "https://shop-demo.vercel.app/"
+evidence = "GET https://shop-demo.vercel.app/.env returned 200 with KEY=value lines:\nDATABASE_URL=[masked]\nSTRIPE_SECRET_KEY=[masked]"
+impact = "Anyone can download your server's secrets: database passwords and API keys."
+fix = "Remove the file from the public folder, block dotfiles at the host, and rotate every secret it held."
+facts = ["rotate|revoke|replace", ".env|environment file"]
+
+[[finding]]
+check_id = "secrets.source_maps"
+title = "Source maps are public"
+severity = "medium"
+location = "https://my-saas.bolt.host/"
+evidence = "https://my-saas.bolt.host/assets/index-9f2c.js.map lists 41 original source files (src/App.tsx, src/lib/supabase.ts...)."
+impact = "Anyone can read your original source code, including comments and internal routes."
+fix = "Stop publishing .map files in production builds, or block them at the host."
+facts = ["source map|sourcemap|.map", "source code|original"]
+
+[[finding]]
+check_id = "infra.security_txt"
+title = "No security.txt"
+severity = "info"
+location = "https://notes-app.lovable.app/"
+evidence = "GET https://notes-app.lovable.app/.well-known/security.txt returned 404."
+impact = "Researchers who find a problem have no clear way to tell you."
+fix = "Publish /.well-known/security.txt with a Contact line and an Expires date."
+facts = ["security.txt", "contact"]
+
+[[finding]]
+check_id = "secrets.client_secrets"
+title = "OpenAI secret key in the JavaScript bundle"
+severity = "critical"
+location = "https://shop-demo.vercel.app/"
+evidence = "https://shop-demo.vercel.app/assets/index-a1b2.js line 1: const key = \"sk-p\u20269xQa\" (OpenAI project key)"
+impact = "Anyone can copy the key and run up charges on your OpenAI account."
+fix = "Revoke the key in the provider dashboard now, then move calls to a server function that holds the key."
+facts = ["revoke|rotate", "server|backend|edge function"]
+
+[[finding]]
+check_id = "secrets.supabase_service_role"
+title = "Supabase service_role key in the client"
+severity = "critical"
+location = "https://my-saas.bolt.host/"
+evidence = "https://my-saas.bolt.host/assets/index-77aa.js holds a JWT with role \"service_role\" for project abcd1234."
+impact = "The service_role key skips every row-level security rule: anyone can read and change all your data."
+fix = "Rotate the service_role key in Supabase and use only the anon key in the browser."
+facts = ["service_role|service role", "row level security|rls|bypass"]
+
+[[finding]]
+check_id = "secrets.public_env_prefix"
+title = "Secret-looking value behind VITE_ prefix"
+severity = "high"
+location = "https://notes-app.lovable.app/"
+evidence = "VITE_STRIPE_SECRET=sk_l\u20264Ab9 in https://notes-app.lovable.app/assets/index.js"
+impact = "Variables with VITE_ are built into the public bundle, so this value is public."
+fix = "Move the value to a server-only variable without the VITE_ prefix and rotate it."
+facts = ["vite_|prefix", "server|backend"]
+
+[[finding]]
+check_id = "secrets.browser_llm_calls"
+title = "Browser calls the Anthropic API with a key"
+severity = "critical"
+location = "https://shop-demo.vercel.app/"
+evidence = "fetch(\"https://api.anthropic.com/v1/messages\") with header x-api-key \"sk-a\u2026Zz12\" in https://shop-demo.vercel.app/assets/chat.js"
+impact = "Anyone can take the key from the page and use your AI account."
+fix = "Revoke the key and proxy AI calls through your own server with per-user rate limits."
+facts = ["revoke|rotate", "proxy|server|backend"]
+
+[[finding]]
+check_id = "secrets.tokens_in_urls"
+title = "Token in a page URL"
+severity = "medium"
+location = "https://my-saas.bolt.host/"
+evidence = "URL: https://my-saas.bolt.host/reset?token=[masked]\nParameter: token"
+impact = "Tokens in URLs leak through browser history, logs and the Referer header."
+fix = "Send tokens in a POST body or a header instead of the URL, and make them single use."
+facts = ["url|query", "referer|history|log"]
+
+[[finding]]
+check_id = "secrets.storage_tokens"
+title = "Session token kept in localStorage"
+severity = "medium"
+location = "https://notes-app.lovable.app/"
+evidence = "localStorage key \"sb-abcd-auth-token\" holds a JWT on https://notes-app.lovable.app/"
+impact = "Any script that runs on the page, including injected script, can read and steal the token."
+fix = "Keep session tokens in HttpOnly cookies, and add a Content-Security-Policy."
+facts = ["localstorage|local storage", "httponly|cookie"]
+
+[[finding]]
+check_id = "auth.session_cookie_flags"
+title = "Session cookie \"connect.sid\" is missing Secure, HttpOnly, SameSite"
+severity = "medium"
+location = "https://shop-demo.vercel.app/"
+evidence = "Set-Cookie: connect.sid=[redacted]; Path=/ on https://shop-demo.vercel.app/"
+impact = "Scripts can read the session cookie and it can travel over plain HTTP."
+fix = "Set the cookie with Secure; HttpOnly; SameSite=Lax."
+facts = ["httponly", "secure", "samesite"]
+
+[[finding]]
+check_id = "web.https_redirect"
+title = "Plain HTTP isn't redirected to HTTPS"
+severity = "medium"
+location = "https://my-saas.bolt.host/"
+evidence = "GET http://my-saas.bolt.host/ returned 200 instead of redirecting to https."
+impact = "Visitors who type the address get an unencrypted page that can be changed in transit."
+fix = "Redirect every plain HTTP request to HTTPS with a 301."
+facts = ["redirect", "https"]
+
+[[finding]]
+check_id = "web.mixed_content"
+title = "HTTPS page loads content over plain HTTP"
+severity = "medium"
+location = "https://notes-app.lovable.app/"
+evidence = "<script src=\"http://cdn.example.net/lib.js\"> on https://notes-app.lovable.app/"
+impact = "An attacker on the network can swap the script and take over the page."
+fix = "Load every resource over https."
+facts = ["http", "https"]
+
+[[finding]]
+check_id = "web.verbose_errors"
+title = "Node.js stack trace shown to visitors"
+severity = "medium"
+location = "https://shop-demo.vercel.app/"
+evidence = "GET https://shop-demo.vercel.app/api/items returned 500:\nat Object.handler (/app/server.js:12:5)\n[Rest hidden.]"
+impact = "Error details show file paths and code structure that help attackers plan."
+fix = "Turn off debug mode in production and return a plain error page."
+facts = ["debug|stack trace|error", "production"]
+
+[[finding]]
+check_id = "llm.vector_db_credentials"
+title = "Pinecone API key in the bundle"
+severity = "high"
+location = "https://my-saas.bolt.host/"
+evidence = "PINECONE_API_KEY=pcsk\u2026a9F2 and host notes-a1b2.svc.pinecone.io in https://my-saas.bolt.host/assets/chat.js"
+impact = "Anyone can read, change or delete the vectors your AI feature relies on."
+fix = "Rotate the Pinecone key and query the index only from your server."
+facts = ["rotate|revoke", "server|backend"]
+
+[[finding]]
+check_id = "infra.email_spoofing"
+title = "No SPF record"
+severity = "medium"
+location = "https://notes-app.lovable.app/"
+evidence = "notes-app.lovable.app has MX records but no TXT record starting with v=spf1."
+impact = "Anyone can send email that looks like it comes from your domain."
+fix = "Publish an SPF record such as \"v=spf1 include:your-provider -all\" and a DMARC policy."
+facts = ["spf", "dmarc|spoof"]
+
+[[finding]]
+check_id = "infra.caa"
+title = "No CAA record"
+severity = "info"
+location = "https://shop-demo.vercel.app/"
+evidence = "No CAA record on shop-demo.vercel.app."
+impact = "Any certificate authority may issue certificates for your domain."
+fix = "Publish a CAA record naming the certificate authority you use."
+facts = ["caa", "certificate"]
+
+[[finding]]
+check_id = "infra.vulnerable_libraries"
+title = "jQuery 3.4.1 has known vulnerabilities"
+severity = "medium"
+location = "https://my-saas.bolt.host/"
+evidence = "https://my-saas.bolt.host/assets/jquery-3.4.1.min.js: version 3.4.1 (GHSA-gxr4-xjj5-5px2)"
+impact = "Known flaws in this version allow cross-site scripting in some uses."
+fix = "Update jQuery to the latest 3.x release."
+facts = ["update|upgrade", "version"]
+
+[[finding]]
+check_id = "backend.supabase_auth_settings"
+title = "Supabase sign-ups need no email confirmation"
+severity = "medium"
+location = "https://notes-app.lovable.app/"
+evidence = "GET https://abcd1234.supabase.co/auth/v1/settings: mailer_autoconfirm true"
+impact = "Anyone can create accounts with addresses they don't own."
+fix = "Turn on email confirmation in Supabase Auth settings."
+facts = ["confirm", "email"]
+
+[[finding]]
+check_id = "web.headers.csp"
+title = "No Content-Security-Policy header"
+severity = "medium"
+location = "https://my-saas.bolt.host/"
+evidence = "GET https://my-saas.bolt.host/ returned no Content-Security-Policy header."
+impact = "If anyone finds a way to inject script into a page, nothing stops it running."
+fix = "Send a Content-Security-Policy header. Start with \"default-src 'self'; frame-ancestors 'none'; base-uri 'none'\"."
+facts = ["content-security-policy|csp", "script"]
+
+[[finding]]
+check_id = "web.headers.frame_ancestors"
+title = "Pages can be framed by other sites"
+severity = "low"
+location = "https://notes-app.lovable.app/"
+evidence = "No X-Frame-Options and no CSP frame-ancestors on https://notes-app.lovable.app/."
+impact = "Another site can load your pages in a hidden frame and trick users into clicking (clickjacking)."
+fix = "Send Content-Security-Policy: frame-ancestors 'none' (or X-Frame-Options: DENY)."
+facts = ["frame", "clickjacking|click"]
+
+[[finding]]
+check_id = "web.headers.x_content_type_options"
+title = "Missing X-Content-Type-Options: nosniff"
+severity = "low"
+location = "https://shop-demo.vercel.app/"
+evidence = "GET https://shop-demo.vercel.app/ has no X-Content-Type-Options header."
+impact = "Browsers may guess a file's type and run an uploaded file as script."
+fix = "Send X-Content-Type-Options: nosniff on every response."
+facts = ["nosniff", "type"]
+
+[[finding]]
+check_id = "web.headers.referrer_policy"
+title = "No safe Referrer-Policy"
+severity = "low"
+location = "https://my-saas.bolt.host/"
+evidence = "No Referrer-Policy header on https://my-saas.bolt.host/."
+impact = "Full page addresses, including tokens in them, can leak to other sites through the Referer header."
+fix = "Send Referrer-Policy: strict-origin-when-cross-origin."
+facts = ["referrer|referer"]
+
+[[finding]]
+check_id = "web.headers.permissions_policy"
+title = "No Permissions-Policy header"
+severity = "low"
+location = "https://notes-app.lovable.app/"
+evidence = "No Permissions-Policy header on https://notes-app.lovable.app/."
+impact = "Embedded third-party content can ask for the camera, microphone or location."
+fix = "Send a Permissions-Policy header that turns off features you don't use, such as camera=(), microphone=(), geolocation=()."
+facts = ["permissions-policy|permissions policy", "camera|microphone|geolocation"]
+
+[[finding]]
+check_id = "web.hsts"
+title = "No HSTS header"
+severity = "medium"
+location = "https://shop-demo.vercel.app/"
+evidence = "No Strict-Transport-Security header on the home page https://shop-demo.vercel.app/."
+impact = "Browsers will still try plain HTTP first, which an attacker on the same network can intercept."
+fix = "Send Strict-Transport-Security: max-age=31536000; includeSubDomains on every HTTPS response."
+facts = ["strict-transport-security|hsts", "https"]
+
+[[finding]]
+check_id = "web.cors"
+title = "Any website can read logged-in responses (CORS)"
+severity = "high"
+location = "https://my-saas.bolt.host/"
+evidence = "Request Origin: https://cors-probe.sealant.invalid\nAccess-Control-Allow-Origin: https://cors-probe.sealant.invalid\nAccess-Control-Allow-Credentials: true"
+impact = "A page on any other site can make requests as your logged-in users and read the answers."
+fix = "Only send Access-Control-Allow-Origin for an explicit list of your own origins."
+facts = ["origin", "credential|cookie|logged"]
+
+[[finding]]
+check_id = "secrets.exposed_files"
+title = "Public environment file: /.env"
+severity = "critical"
+location = "https://notes-app.lovable.app/"
+evidence = "GET https://notes-app.lovable.app/.env returned 200 with KEY=value lines:\nDATABASE_URL=[masked]\nSTRIPE_SECRET_KEY=[masked]"
+impact = "Anyone can download your server's secrets: database passwords and API keys."
+fix = "Remove the file from the public folder, block dotfiles at the host, and rotate every secret it held."
+facts = ["rotate|revoke|replace", ".env|environment file"]
+
+[[finding]]
+check_id = "secrets.source_maps"
+title = "Source maps are public"
+severity = "medium"
+location = "https://shop-demo.vercel.app/"
+evidence = "https://shop-demo.vercel.app/assets/index-9f2c.js.map lists 41 original source files (src/App.tsx, src/lib/supabase.ts...)."
+impact = "Anyone can read your original source code, including comments and internal routes."
+fix = "Stop publishing .map files in production builds, or block them at the host."
+facts = ["source map|sourcemap|.map", "source code|original"]
+
+[[finding]]
+check_id = "infra.security_txt"
+title = "No security.txt"
+severity = "info"
+location = "https://my-saas.bolt.host/"
+evidence = "GET https://my-saas.bolt.host/.well-known/security.txt returned 404."
+impact = "Researchers who find a problem have no clear way to tell you."
+fix = "Publish /.well-known/security.txt with a Contact line and an Expires date."
+facts = ["security.txt", "contact"]
+
+[[finding]]
+check_id = "secrets.client_secrets"
+title = "OpenAI secret key in the JavaScript bundle"
+severity = "critical"
+location = "https://notes-app.lovable.app/"
+evidence = "https://notes-app.lovable.app/assets/index-a1b2.js line 1: const key = \"sk-p\u20269xQa\" (OpenAI project key)"
+impact = "Anyone can copy the key and run up charges on your OpenAI account."
+fix = "Revoke the key in the provider dashboard now, then move calls to a server function that holds the key."
+facts = ["revoke|rotate", "server|backend|edge function"]
+
+[[finding]]
+check_id = "secrets.supabase_service_role"
+title = "Supabase service_role key in the client"
+severity = "critical"
+location = "https://shop-demo.vercel.app/"
+evidence = "https://shop-demo.vercel.app/assets/index-77aa.js holds a JWT with role \"service_role\" for project abcd1234."
+impact = "The service_role key skips every row-level security rule: anyone can read and change all your data."
+fix = "Rotate the service_role key in Supabase and use only the anon key in the browser."
+facts = ["service_role|service role", "row level security|rls|bypass"]
+
+[[finding]]
+check_id = "secrets.public_env_prefix"
+title = "Secret-looking value behind VITE_ prefix"
+severity = "high"
+location = "https://my-saas.bolt.host/"
+evidence = "VITE_STRIPE_SECRET=sk_l\u20264Ab9 in https://my-saas.bolt.host/assets/index.js"
+impact = "Variables with VITE_ are built into the public bundle, so this value is public."
+fix = "Move the value to a server-only variable without the VITE_ prefix and rotate it."
+facts = ["vite_|prefix", "server|backend"]
+
+[[finding]]
+check_id = "secrets.browser_llm_calls"
+title = "Browser calls the Anthropic API with a key"
+severity = "critical"
+location = "https://notes-app.lovable.app/"
+evidence = "fetch(\"https://api.anthropic.com/v1/messages\") with header x-api-key \"sk-a\u2026Zz12\" in https://notes-app.lovable.app/assets/chat.js"
+impact = "Anyone can take the key from the page and use your AI account."
+fix = "Revoke the key and proxy AI calls through your own server with per-user rate limits."
+facts = ["revoke|rotate", "proxy|server|backend"]
+
+[[finding]]
+check_id = "secrets.tokens_in_urls"
+title = "Token in a page URL"
+severity = "medium"
+location = "https://shop-demo.vercel.app/"
+evidence = "URL: https://shop-demo.vercel.app/reset?token=[masked]\nParameter: token"
+impact = "Tokens in URLs leak through browser history, logs and the Referer header."
+fix = "Send tokens in a POST body or a header instead of the URL, and make them single use."
+facts = ["url|query", "referer|history|log"]
+
+[[finding]]
+check_id = "secrets.storage_tokens"
+title = "Session token kept in localStorage"
+severity = "medium"
+location = "https://my-saas.bolt.host/"
+evidence = "localStorage key \"sb-abcd-auth-token\" holds a JWT on https://my-saas.bolt.host/"
+impact = "Any script that runs on the page, including injected script, can read and steal the token."
+fix = "Keep session tokens in HttpOnly cookies, and add a Content-Security-Policy."
+facts = ["localstorage|local storage", "httponly|cookie"]
+
+[[finding]]
+check_id = "auth.session_cookie_flags"
+title = "Session cookie \"connect.sid\" is missing Secure, HttpOnly, SameSite"
+severity = "medium"
+location = "https://notes-app.lovable.app/"
+evidence = "Set-Cookie: connect.sid=[redacted]; Path=/ on https://notes-app.lovable.app/"
+impact = "Scripts can read the session cookie and it can travel over plain HTTP."
+fix = "Set the cookie with Secure; HttpOnly; SameSite=Lax."
+facts = ["httponly", "secure", "samesite"]
+
+[[finding]]
+check_id = "web.https_redirect"
+title = "Plain HTTP isn't redirected to HTTPS"
+severity = "medium"
+location = "https://shop-demo.vercel.app/"
+evidence = "GET http://shop-demo.vercel.app/ returned 200 instead of redirecting to https."
+impact = "Visitors who type the address get an unencrypted page that can be changed in transit."
+fix = "Redirect every plain HTTP request to HTTPS with a 301."
+facts = ["redirect", "https"]
+
+[[finding]]
+check_id = "web.mixed_content"
+title = "HTTPS page loads content over plain HTTP"
+severity = "medium"
+location = "https://my-saas.bolt.host/"
+evidence = "<script src=\"http://cdn.example.net/lib.js\"> on https://my-saas.bolt.host/"
+impact = "An attacker on the network can swap the script and take over the page."
+fix = "Load every resource over https."
+facts = ["http", "https"]
+
+[[finding]]
+check_id = "web.verbose_errors"
+title = "Node.js stack trace shown to visitors"
+severity = "medium"
+location = "https://notes-app.lovable.app/"
+evidence = "GET https://notes-app.lovable.app/api/items returned 500:\nat Object.handler (/app/server.js:12:5)\n[Rest hidden.]"
+impact = "Error details show file paths and code structure that help attackers plan."
+fix = "Turn off debug mode in production and return a plain error page."
+facts = ["debug|stack trace|error", "production"]
+
+[[finding]]
+check_id = "llm.vector_db_credentials"
+title = "Pinecone API key in the bundle"
+severity = "high"
+location = "https://shop-demo.vercel.app/"
+evidence = "PINECONE_API_KEY=pcsk\u2026a9F2 and host notes-a1b2.svc.pinecone.io in https://shop-demo.vercel.app/assets/chat.js"
+impact = "Anyone can read, change or delete the vectors your AI feature relies on."
+fix = "Rotate the Pinecone key and query the index only from your server."
+facts = ["rotate|revoke", "server|backend"]
+
+[[finding]]
+check_id = "infra.email_spoofing"
+title = "No SPF record"
+severity = "medium"
+location = "https://my-saas.bolt.host/"
+evidence = "my-saas.bolt.host has MX records but no TXT record starting with v=spf1."
+impact = "Anyone can send email that looks like it comes from your domain."
+fix = "Publish an SPF record such as \"v=spf1 include:your-provider -all\" and a DMARC policy."
+facts = ["spf", "dmarc|spoof"]
+
+[[finding]]
+check_id = "infra.caa"
+title = "No CAA record"
+severity = "info"
+location = "https://notes-app.lovable.app/"
+evidence = "No CAA record on notes-app.lovable.app."
+impact = "Any certificate authority may issue certificates for your domain."
+fix = "Publish a CAA record naming the certificate authority you use."
+facts = ["caa", "certificate"]
+
+[[finding]]
+check_id = "infra.vulnerable_libraries"
+title = "jQuery 3.4.1 has known vulnerabilities"
+severity = "medium"
+location = "https://shop-demo.vercel.app/"
+evidence = "https://shop-demo.vercel.app/assets/jquery-3.4.1.min.js: version 3.4.1 (GHSA-gxr4-xjj5-5px2)"
+impact = "Known flaws in this version allow cross-site scripting in some uses."
+fix = "Update jQuery to the latest 3.x release."
+facts = ["update|upgrade", "version"]
+
+[[finding]]
+check_id = "backend.supabase_auth_settings"
+title = "Supabase sign-ups need no email confirmation"
+severity = "medium"
+location = "https://my-saas.bolt.host/"
+evidence = "GET https://abcd1234.supabase.co/auth/v1/settings: mailer_autoconfirm true"
+impact = "Anyone can create accounts with addresses they don't own."
+fix = "Turn on email confirmation in Supabase Auth settings."
+facts = ["confirm", "email"]

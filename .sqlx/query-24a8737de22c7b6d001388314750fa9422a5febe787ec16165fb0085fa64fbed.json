@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "insert into jobs (kind, scan_id) values ('ai', $1)\n             on conflict (scan_id) where kind = 'ai' and status in ('queued', 'running') do nothing",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "24a8737de22c7b6d001388314750fa9422a5febe787ec16165fb0085fa64fbed"
+}

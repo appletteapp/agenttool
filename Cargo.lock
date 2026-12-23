@@ -22,6 +22,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "ai"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "futures-util",
+ "getrandom 0.3.4",
+ "hex",
+ "js-analysis",
+ "regex",
+ "safe-http",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "toml",
+ "tracing",
+]
+
+[[package]]
+name = "ai-evals"
+version = "0.1.0"
+dependencies = [
+ "ai",
+ "anyhow",
+ "async-trait",
+ "checks",
+ "safe-http",
+ "scanner-core",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml",
+ "vuln-lab",
+]
+
+[[package]]
 name = "allocator-api2"
 version = "0.2.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -46,6 +83,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 name = "api"
 version = "0.1.0"
 dependencies = [
+ "ai",
  "anyhow",
  "argon2",
  "async-trait",
@@ -4102,10 +4140,12 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 name = "worker"
 version = "0.1.0"
 dependencies = [
+ "ai",
  "anyhow",
  "async-trait",
  "browser",
  "checks",
+ "crypto",
  "db",
  "html5ever",
  "markup5ever_rcdom",

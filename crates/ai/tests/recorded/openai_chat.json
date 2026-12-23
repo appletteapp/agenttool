@@ -1,0 +1,8 @@
+{
+  "id": "chatcmpl-1",
+  "object": "chat.completion",
+  "created": 1766000000,
+  "model": "test-model",
+  "choices": [{"index": 0, "message": {"role": "assistant", "content": "{\"headline\": \"h\", \"body\": \"b\"}", "refusal": null}, "finish_reason": "stop"}],
+  "usage": {"prompt_tokens": 500, "completion_tokens": 40, "total_tokens": 540}
+}

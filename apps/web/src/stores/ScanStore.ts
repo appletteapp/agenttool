@@ -1,5 +1,6 @@
 import { action, makeObservable, observable, runInAction } from "mobx";
 import { api, ApiError, type Finding, type Report, type ScanEvent, type Severity } from "../lib/api";
+import { AiStore } from "./AiStore";
 
 export const STAGES = [
   { id: "intake", label: "Intake" },
@@ -34,12 +35,16 @@ export class ScanStore {
   log: string[] = [];
   ended: "done" | "failed" | "cancelled" | null = null;
   endMessage: string | null = null;
+  /** The report's AI text, loaded once the scan is done. */
+  readonly ai: AiStore;
+  private aiStarted = false;
 
   private source: EventSource | null = null;
   private abort = new AbortController();
   private startedAt = Date.now();
 
   constructor(readonly id: string) {
+    this.ai = new AiStore(id);
     makeObservable<ScanStore, "apply">(this, {
       report: observable.ref,
       error: observable,
@@ -60,6 +65,7 @@ export class ScanStore {
   }
 
   dispose(): void {
+    this.ai.dispose();
     this.abort.abort();
     this.source?.close();
     this.source = null;
@@ -82,6 +88,10 @@ export class ScanStore {
         if (s === "done" || s === "failed" || s === "cancelled") this.ended = s;
         if (s === "failed") this.endMessage = report.scan.error;
       });
+      if (report.scan.status === "done" && !this.aiStarted) {
+        this.aiStarted = true;
+        void this.ai.start();
+      }
     } catch (e) {
       if (this.abort.signal.aborted) return;
       runInAction(() => (this.error = e instanceof ApiError ? e.message : "Couldn't load this scan."));

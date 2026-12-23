@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "update scans set ai_status = 'failed' where id = any($1) and ai_status = 'running'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "26b42cdc5152494c2b504f5da68809720070d05cf0cac71ddf3327afedc25212"
+}

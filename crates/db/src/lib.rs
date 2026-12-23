@@ -11,6 +11,7 @@
 //!   sessions, shared per-host limits, and the worker. Queries here must
 //!   filter by owner in SQL themselves.
 
+pub mod ai;
 pub mod audit;
 pub mod auth;
 pub mod domains;

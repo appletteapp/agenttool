@@ -1,0 +1,32 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "lovable",
+    "bolt",
+    "v0",
+    "cursor",
+    "claude_code",
+    "replit"
+  ],
+  "properties": {
+    "lovable": {
+      "type": "string"
+    },
+    "bolt": {
+      "type": "string"
+    },
+    "v0": {
+      "type": "string"
+    },
+    "cursor": {
+      "type": "string"
+    },
+    "claude_code": {
+      "type": "string"
+    },
+    "replit": {
+      "type": "string"
+    }
+  }
+}

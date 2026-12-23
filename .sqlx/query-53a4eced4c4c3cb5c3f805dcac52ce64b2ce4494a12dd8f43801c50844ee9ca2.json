@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "update jobs set status = case when $2 = 'failed' then 'failed' else 'done' end where id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "53a4eced4c4c3cb5c3f805dcac52ce64b2ce4494a12dd8f43801c50844ee9ca2"
+}

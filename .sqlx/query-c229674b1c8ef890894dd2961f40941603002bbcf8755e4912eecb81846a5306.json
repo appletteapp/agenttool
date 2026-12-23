@@ -1,16 +1,16 @@
 {
   "db_name": "PostgreSQL",
-  "query": "select id, check_id, family, title, severity, confidence, cwe, owasp, location, evidence, impact, fix, status\n         from findings where scan_id = $1\n         order by array_position(array['critical','high','medium','low','info'], severity), created_at",
+  "query": "select dedupe_key, check_id, title, severity, confidence, location, evidence, impact, fix\n         from findings where scan_id = $1 order by check_id, location",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "id",
-        "type_info": "Uuid",
+        "name": "dedupe_key",
+        "type_info": "Text",
         "origin": {
           "Table": {
             "table": "findings",
-            "name": "id"
+            "name": "dedupe_key"
           }
         }
       },
@@ -27,17 +27,6 @@
       },
       {
         "ordinal": 2,
-        "name": "family",
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "findings",
-            "name": "family"
-          }
-        }
-      },
-      {
-        "ordinal": 3,
         "name": "title",
         "type_info": "Text",
         "origin": {
@@ -48,7 +37,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 3,
         "name": "severity",
         "type_info": "Text",
         "origin": {
@@ -59,7 +48,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 4,
         "name": "confidence",
         "type_info": "Text",
         "origin": {
@@ -70,29 +59,7 @@
         }
       },
       {
-        "ordinal": 6,
-        "name": "cwe",
-        "type_info": "Int4",
-        "origin": {
-          "Table": {
-            "table": "findings",
-            "name": "cwe"
-          }
-        }
-      },
-      {
-        "ordinal": 7,
-        "name": "owasp",
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "findings",
-            "name": "owasp"
-          }
-        }
-      },
-      {
-        "ordinal": 8,
+        "ordinal": 5,
         "name": "location",
         "type_info": "Text",
         "origin": {
@@ -103,7 +70,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 6,
         "name": "evidence",
         "type_info": "Text",
         "origin": {
@@ -114,7 +81,7 @@
         }
       },
       {
-        "ordinal": 10,
+        "ordinal": 7,
         "name": "impact",
         "type_info": "Text",
         "origin": {
@@ -125,24 +92,13 @@
         }
       },
       {
-        "ordinal": 11,
+        "ordinal": 8,
         "name": "fix",
         "type_info": "Text",
         "origin": {
           "Table": {
             "table": "findings",
             "name": "fix"
-          }
-        }
-      },
-      {
-        "ordinal": 12,
-        "name": "status",
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "findings",
-            "name": "status"
           }
         }
       }
@@ -159,14 +115,10 @@
       false,
       false,
       false,
-      true,
-      true,
-      false,
-      false,
       false,
       false,
       false
     ]
   },
-  "hash": "8b472ce8a5b14b0115b692b42b9e099e38bd3c15974f6ccc7c4b8f0df4ddec10"
+  "hash": "c229674b1c8ef890894dd2961f40941603002bbcf8755e4912eecb81846a5306"
 }

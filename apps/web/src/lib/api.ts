@@ -8,6 +8,11 @@ export interface Scan {
   workspace_id: string | null;
   downgraded_reason: string | null;
   target_url: string;
+  target_host: string;
+  ai_status: AiStatus;
+  ai_tokens: number;
+  ai_cost_micros: number | null;
+  ai_bridge_model: string | null;
   preset_id: string;
   verified: boolean;
   status: "queued" | "running" | "done" | "failed" | "cancelled";
@@ -43,12 +48,79 @@ export interface Finding {
   impact: string;
   fix: string;
   status: string;
+  dedupe_key: string;
 }
 
 export interface Report {
   scan: Scan;
   findings: Finding[];
   shareable: boolean;
+}
+
+export type AiStatus = "none" | "queued" | "running" | "waiting_local" | "done" | "failed";
+export type AiTask = "triage" | "explain" | "fix" | "fix_prompts" | "attack_paths" | "summary" | "ask";
+export type AiSource = "platform" | "byok" | "ollama" | "bridge" | "rules";
+
+/** One task's output (crates/ai/schemas). AI text is untrusted: render as text only. */
+export interface AiOutput {
+  task: AiTask;
+  /** A check id for per-check tasks, "scan" for scan-wide ones. */
+  subject: string;
+  output: Record<string, unknown>;
+  prompt_version: string;
+  provider: string | null;
+  model: string | null;
+  source: AiSource;
+}
+
+export interface AiReport {
+  status: AiStatus;
+  tokens: number;
+  cost_micros: number | null;
+  bridge_model: string | null;
+  outputs: AiOutput[];
+}
+
+export interface BridgeRequest {
+  id: string;
+  task: string;
+  /** The Ollama /api/chat body, sent as-is to the local model. */
+  body: unknown;
+}
+
+export interface AiKey {
+  id: string;
+  provider: "anthropic" | "openai" | "gemini" | "openai_compatible";
+  label: string;
+  base_url: string | null;
+  last4: string;
+  monthly_cap_micros: number | null;
+  month_spend_micros: number;
+  created_at: string;
+}
+
+export interface RouteSpec {
+  key: string;
+  model: string;
+}
+
+export interface AiUsage {
+  source: AiSource;
+  provider: string;
+  model: string;
+  calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  cost_micros: number | null;
+}
+
+export interface AiSettings {
+  off_cloud: boolean;
+  routes: Partial<Record<AiTask, RouteSpec[]>>;
+  keys: AiKey[];
+  server: { ollama_model: string | null; platform: boolean };
+  anthropic_defaults: Record<AiTask, [string, string]>;
+  usage: AiUsage[];
 }
 
 export interface Preset {
@@ -191,6 +263,18 @@ export const api = {
   report: (id: string, signal?: AbortSignal) => request<Report>(`/api/scans/${encodeURIComponent(id)}`, {}, signal),
   cancel: (id: string) => post<undefined>(`/api/scans/${encodeURIComponent(id)}/cancel`),
   eventsUrl: (id: string) => `/api/scans/${encodeURIComponent(id)}/events`,
+  ai: (id: string, signal?: AbortSignal) => request<AiReport>(`/api/scans/${encodeURIComponent(id)}/ai`, {}, signal),
+  rerunAi: (id: string, bridgeModel?: string) =>
+    post<undefined>(`/api/scans/${encodeURIComponent(id)}/ai`, bridgeModel ? { bridge_model: bridgeModel } : {}),
+  bridgePending: (id: string, signal?: AbortSignal) =>
+    request<BridgeRequest[]>(`/api/scans/${encodeURIComponent(id)}/ai/requests`, {}, signal),
+  bridgeAnswer: (id: string, requestId: string, reply: unknown) =>
+    post<undefined>(`/api/scans/${encodeURIComponent(id)}/ai/requests/${encodeURIComponent(requestId)}`, reply),
+  ask: (id: string, question: string) =>
+    post<{ answer: { answer: string; answerable: boolean; finding_ids: string[] }; source: AiSource; model: string | null }>(
+      `/api/scans/${encodeURIComponent(id)}/ask`,
+      { question },
+    ),
 
   me: (signal?: AbortSignal) => request<Me>("/api/me", {}, signal),
   signup: (email: string, password: string) => post<{ message: string }>("/api/auth/signup", { email, password }),
@@ -234,4 +318,14 @@ export const api = {
   addDomain: (id: string, host: string, method: Domain["method"]) => post<Domain>(`${ws(id)}/domains`, { host, method }),
   deleteDomain: (id: string, domain: string) => del(`${ws(id)}/domains/${encodeURIComponent(domain)}`),
   checkDomain: (id: string, domain: string) => post<undefined>(`${ws(id)}/domains/${encodeURIComponent(domain)}/check`),
+  aiSettings: (id: string, signal?: AbortSignal) => request<AiSettings>(`${ws(id)}/ai`, {}, signal),
+  putAiSettings: (id: string, body: { off_cloud: boolean; routes: Partial<Record<AiTask, RouteSpec[]>> }) =>
+    request<undefined>(`${ws(id)}/ai`, { method: "PUT", body: JSON.stringify(body) }),
+  addAiKey: (
+    id: string,
+    body: { provider: AiKey["provider"]; label: string; key: string; base_url?: string; monthly_cap_usd?: number },
+  ) => post<AiKey>(`${ws(id)}/ai/keys`, body),
+  deleteAiKey: (id: string, key: string) => del(`${ws(id)}/ai/keys/${encodeURIComponent(key)}`),
+  testAiKey: (id: string, key: string) =>
+    post<{ ok: boolean; error?: string; models?: { id: string; name: string }[] }>(`${ws(id)}/ai/keys/${encodeURIComponent(key)}/test`),
 };

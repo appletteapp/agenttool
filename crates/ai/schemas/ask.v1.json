@@ -1,0 +1,23 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "answer",
+    "answerable",
+    "finding_ids"
+  ],
+  "properties": {
+    "answer": {
+      "type": "string"
+    },
+    "answerable": {
+      "type": "boolean"
+    },
+    "finding_ids": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

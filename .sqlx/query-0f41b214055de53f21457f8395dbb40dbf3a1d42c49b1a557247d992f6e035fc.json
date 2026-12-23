@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "select off_cloud, routes from ai_settings where workspace_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "off_cloud",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "ai_settings",
+            "name": "off_cloud"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "routes",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "ai_settings",
+            "name": "routes"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "0f41b214055de53f21457f8395dbb40dbf3a1d42c49b1a557247d992f6e035fc"
+}

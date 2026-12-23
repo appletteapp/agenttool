@@ -2,6 +2,9 @@
 //! findings and results. The only process that talks to target sites, and
 //! only through safe-http.
 
+mod ai_pass;
+#[cfg(test)]
+mod ai_tests;
 mod lab;
 #[cfg(test)]
 mod tests;
@@ -32,6 +35,7 @@ struct State {
     worker_id: String,
     /// Headless Chromium, when configured. Presets that render need it.
     browser: BrowserSlot,
+    ai: ai_pass::AiConfig,
 }
 
 struct DbProgress {
@@ -272,13 +276,15 @@ async fn main() -> anyhow::Result<()> {
     let dns: Arc<dyn Dns> = Arc::new(HickoryDns::from_system()?);
     let (builder, checks_config, http_port_for, bases) = lab::configure(dns.clone(), &user_agent(), true)?;
     let client = builder.build()?;
-    let strict = lab::configure(dns, &user_agent(), false)?.0.build()?;
+    let strict = lab::configure(dns.clone(), &user_agent(), false)?.0.build()?;
+    let ai = ai_pass::config_from_env(dns, &user_agent())?;
     let browser = BrowserSlot(tokio::sync::RwLock::new(
         start_browser(&client).await?.map(Arc::new),
     ));
     let state = Arc::new(State {
         pool: pool.clone(),
         browser,
+        ai,
         client,
         strict,
         bases,
@@ -319,6 +325,13 @@ async fn main() -> anyhow::Result<()> {
                         let state = state.clone();
                         tokio::spawn(async move {
                             verify_job(&state, job_id, domain_id).await;
+                            drop(permit);
+                        });
+                    }
+                    Ok(Some(q::Claimed::Ai { job_id, scan_id })) => {
+                        let state = state.clone();
+                        tokio::spawn(async move {
+                            ai_pass::run(&state.pool, &state.ai, job_id, scan_id).await;
                             drop(permit);
                         });
                     }

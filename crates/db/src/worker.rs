@@ -21,7 +21,15 @@ pub struct ClaimedScan {
 
 pub enum Claimed {
     Scan(ClaimedScan),
-    Verify { job_id: i64, domain_id: Uuid },
+    Verify {
+        job_id: i64,
+        domain_id: Uuid,
+    },
+    /// The AI pass for a finished scan.
+    Ai {
+        job_id: i64,
+        scan_id: Uuid,
+    },
 }
 
 /// Claims the oldest runnable job with FOR UPDATE SKIP LOCKED, and reclaims
@@ -57,6 +65,16 @@ pub async fn claim(pool: &PgPool, worker: &str) -> Result<Option<Claimed>, sqlx:
         return Ok(Some(Claimed::Verify {
             job_id: job.id,
             domain_id,
+        }));
+    }
+    if let (Some(scan_id), "ai") = (job.scan_id, job.kind.as_str()) {
+        sqlx::query!("update scans set ai_status = 'running' where id = $1", scan_id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        return Ok(Some(Claimed::Ai {
+            job_id: job.id,
+            scan_id,
         }));
     }
     let Some(scan_id) = job.scan_id else {
@@ -218,6 +236,17 @@ pub async fn finish(
             .execute(&mut *tx)
             .await?;
         }
+        // The AI pass runs after the report is saved, as its own job.
+        sqlx::query!(
+            "insert into jobs (kind, scan_id) values ('ai', $1)
+             on conflict (scan_id) where kind = 'ai' and status in ('queued', 'running') do nothing",
+            scan_id
+        )
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query!("update scans set ai_status = 'queued' where id = $1", scan_id)
+            .execute(&mut *tx)
+            .await?;
     }
     sqlx::query!("update jobs set status = 'done' where id = $1", job_id)
         .execute(&mut *tx)
@@ -271,6 +300,12 @@ pub async fn fail_abandoned(pool: &PgPool) -> Result<u64, sqlx::Error> {
     sqlx::query!(
         "update scans set status = 'failed', error = 'The scan stopped unexpectedly. Try again.', finished_at = now()
          where id = any($1) and status = 'running'",
+        &scans
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query!(
+        "update scans set ai_status = 'failed' where id = any($1) and ai_status = 'running'",
         &scans
     )
     .execute(&mut *tx)

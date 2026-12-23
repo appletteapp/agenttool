@@ -2,12 +2,14 @@
 //! For tests only. Start in-process with `Lab::start(None)` (ephemeral ports)
 //! or run the binary (`cargo run -p vuln-lab`, ports from VULN_LAB_BASE_PORT).
 
+pub mod canary;
 pub mod chatbot;
 pub mod express_api;
 mod fake;
 pub mod firebase_app;
 pub mod next_app;
 pub mod osv;
+pub mod static_host;
 mod tls;
 pub mod verify_site;
 pub mod vite_supabase;
@@ -41,6 +43,8 @@ pub enum App {
     Osv,
     /// A site to verify (Clean), and one that redirects away (Vulnerable).
     Verify,
+    /// Prompt-injection text (Vulnerable) and its control page (Clean).
+    Canary,
 }
 
 #[derive(Debug, Clone)]
@@ -111,6 +115,8 @@ const LAYOUT: &[(App, Twin, &str, u16, Option<u16>)] = &[
         14,
         None,
     ),
+    (App::Canary, Twin::Vulnerable, "canary.vuln-lab.test", 15, None),
+    (App::Canary, Twin::Clean, "canary-control.vuln-lab.test", 16, None),
 ];
 
 /// A host that opts out of scanning with DNS TXT `sealant-optout`.
@@ -349,5 +355,6 @@ fn router(fx: &Fixture, scheme: Scheme, bound: &[Fixture]) -> Router {
         App::Chatbot => chatbot::router(fx.twin),
         App::Osv => osv::router(),
         App::Verify => verify_site::router(fx.twin, verify_redirect_target(bound)),
+        App::Canary => canary::router(fx.twin),
     }
 }

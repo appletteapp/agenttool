@@ -61,11 +61,16 @@ services:
       GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      # AI (docs/AI.md): "Ask about this report" and key tests run here.
+      OLLAMA_URL: ${OLLAMA_URL:-}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-}
+      SEALANT_PLATFORM_AI: ${SEALANT_PLATFORM_AI:-off}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
     depends_on:
       migrate: { condition: service_completed_successfully }
-    # edge has a route out: Turnstile, Resend, Have I Been Pwned and OAuth
-    # providers, all through safe-http.
-    networks: [edge, db]
+    # edge has a route out: Turnstile, Resend, Have I Been Pwned, OAuth and AI
+    # providers, all through safe-http. ai: the self-hosted Ollama, if any.
+    networks: [edge, db, ai]
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
@@ -81,11 +86,18 @@ services:
       SEALANT_PUBLIC_DOMAIN: ${SEALANT_PUBLIC_DOMAIN:-sealant.example}
       CHROMIUM_WS: http://chromium:9222
       EGRESS_PROXY: egress:3128
+      # Opens workspace AI keys (envelope encryption).
+      SEALANT_MASTER_KEY: ${SEALANT_MASTER_KEY:?set SEALANT_MASTER_KEY in .env}
+      # Self-hosted Ollama: set OLLAMA_URL=http://ollama:11434 and run with --profile ollama.
+      OLLAMA_URL: ${OLLAMA_URL:-}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-}
+      SEALANT_PLATFORM_AI: ${SEALANT_PLATFORM_AI:-off}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
     depends_on:
       migrate: { condition: service_completed_successfully }
       chromium: { condition: service_started }
-    # outbound: safe-http fetches (it refuses private ranges in-process) and,
-    # from M4, AI providers. The nft rules drop private ranges on this bridge too.
+    # outbound: safe-http fetches (it refuses private ranges in-process) and AI
+    # providers. The nft rules drop private ranges on this bridge too.
     networks: [db, scan, ai, outbound]
     read_only: true
     cap_drop: [ALL]
@@ -157,8 +169,8 @@ services:
     image: ollama/ollama:0.40.25
     profiles: [ollama]
     volumes: [ollama:/root/.ollama]
-    # Own network shared only with the worker: Chromium renders hostile pages
-    # and must never reach Ollama's unauthenticated API.
+    # Own network shared only with the worker and API: Chromium renders hostile
+    # pages and must never reach Ollama's unauthenticated API.
     networks: [ai]
     read_only: true
     tmpfs: [/tmp]

@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "select wrapped from workspace_keys where workspace_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "wrapped",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "workspace_keys",
+            "name": "wrapped"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "4e697b203d2859037a12f1d443cd740afb951c01e070472db50b02fdb882a3f4"
+}

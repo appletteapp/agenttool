@@ -1,0 +1,1 @@
+{"model": "qwen3:14b", "created_at": "2026-12-23T10:00:00Z", "message": {"role": "assistant", "content": "{\"headline\": \"h\", \"body\": \"b\"}", "thinking": "..."}, "done": true, "done_reason": "stop", "total_duration": 1, "prompt_eval_count": 200, "eval_count": 20}

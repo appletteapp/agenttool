@@ -1,8 +1,9 @@
 //! What may be fetched. Messages are shown to users as-is.
 
-#[cfg(feature = "vuln-lab")]
-use std::collections::{HashMap, HashSet};
-use std::net::IpAddr;
+use std::{
+    collections::{HashMap, HashSet},
+    net::IpAddr,
+};
 
 use url::{Host, Url};
 
@@ -88,9 +89,22 @@ pub struct Policy {
     /// Exact vuln-lab host -> ports that may reach loopback. Tests only.
     #[cfg(feature = "vuln-lab")]
     lab: HashMap<String, HashSet<u16>>,
+    /// Exact operator-configured internal services (a self-hosted Ollama):
+    /// host -> ports that may reach private addresses. Set from server config
+    /// only, never from user input, and only on that service's own client.
+    internal: HashMap<String, HashSet<u16>>,
 }
 
 impl Policy {
+    /// Lets this one host and port reach a private address. For a client that
+    /// talks only to an internal service the operator configured.
+    pub fn allow_internal_service(&mut self, host: &str, port: u16) {
+        self.internal
+            .entry(host.to_ascii_lowercase())
+            .or_default()
+            .insert(port);
+    }
+
     #[cfg(feature = "vuln-lab")]
     pub fn allow_lab_target(&mut self, host: &str, port: u16) {
         self.lab
@@ -120,6 +134,13 @@ impl Policy {
         }
         let port = url.port_or_known_default().ok_or(Blocked::Port)?;
         let host = url.host_str().ok_or(Blocked::Invalid)?;
+        if let Some(ports) = self.internal.get(&host.to_ascii_lowercase()) {
+            return if ports.contains(&port) {
+                Ok(())
+            } else {
+                Err(Blocked::Port)
+            };
+        }
         if let Some(ports) = self.lab_ports(host) {
             return if ports.contains(&port) {
                 Ok(())
@@ -144,10 +165,24 @@ impl Policy {
         if self.lab_ports(host).is_some() && ip.is_loopback() {
             return Ok(());
         }
+        // Private is the point of an internal service; link-local never is
+        // (cloud metadata lives there).
+        if self.internal.contains_key(&host.to_ascii_lowercase()) && !link_local(ip) {
+            return Ok(());
+        }
         if is_public(ip) {
             Ok(())
         } else {
             Err(Blocked::PrivateAddress)
+        }
+    }
+}
+
+fn link_local(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_link_local(),
+        IpAddr::V6(v6) => {
+            (v6.segments()[0] & 0xffc0) == 0xfe80 || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_link_local())
         }
     }
 }
@@ -257,5 +292,31 @@ mod tests {
             p.check_ip("express.vuln-lab.test", "169.254.169.254".parse().unwrap())
                 .is_err()
         );
+    }
+
+    #[test]
+    fn internal_service_is_exact_host_and_port() {
+        let mut p = Policy::default();
+        p.allow_internal_service("ollama", 11434);
+        let ok = normalise_url("http://ollama:11434/api/chat").unwrap();
+        assert_eq!(p.check_url(&ok), Ok(()));
+        assert_eq!(p.check_ip("ollama", "172.18.0.5".parse().unwrap()), Ok(()));
+        assert_eq!(p.check_ip("ollama", "127.0.0.1".parse().unwrap()), Ok(()));
+        assert!(p.check_ip("ollama", "169.254.169.254".parse().unwrap()).is_err());
+        // Other ports and hosts stay blocked, including the usual AI dev ports.
+        for u in [
+            "http://ollama:80/",
+            "http://127.0.0.1:11434/",
+            "http://localhost:1234/v1",
+            "http://other:11434/",
+        ] {
+            assert!(p.check_url(&normalise_url(u).unwrap()).is_err(), "{u}");
+        }
+        assert!(
+            p.check_ip("other.example", "172.18.0.5".parse().unwrap())
+                .is_err()
+        );
+        // A default policy (any user-facing client) refuses all of them.
+        assert!(check("http://ollama:11434/").is_err());
     }
 }

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "update scans set ai_status = 'queued' where id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "43cc17ca5e2bc281c745ebb8e90050a60cbd0961b69938255aed582d17fcef85"
+}

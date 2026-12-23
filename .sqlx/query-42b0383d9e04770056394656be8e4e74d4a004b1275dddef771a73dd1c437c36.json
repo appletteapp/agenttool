@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "select id, workspace_id, target_url, preset_id, verified, status, error, downgraded_reason, score, grade,\n                summary, requests_made, stack, created_at, started_at, finished_at, expires_at\n         from scans where id = $1 and expires_at > now()\n           and (guest_session_id = $2 or workspace_id = $3)",
+  "query": "select id, workspace_id, target_url, target_host, preset_id, verified, status, error, downgraded_reason,\n                ai_status, ai_tokens, ai_cost_micros, ai_bridge_model, score, grade,\n                summary, requests_made, stack, created_at, started_at, finished_at, expires_at\n         from scans where id = $1 and expires_at > now()\n           and (guest_session_id = $2 or workspace_id = $3)",
   "describe": {
     "columns": [
       {
@@ -38,6 +38,17 @@
       },
       {
         "ordinal": 3,
+        "name": "target_host",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "scans",
+            "name": "target_host"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
         "name": "preset_id",
         "type_info": "Text",
         "origin": {
@@ -48,7 +59,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 5,
         "name": "verified",
         "type_info": "Bool",
         "origin": {
@@ -59,7 +70,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 6,
         "name": "status",
         "type_info": "Text",
         "origin": {
@@ -70,7 +81,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 7,
         "name": "error",
         "type_info": "Text",
         "origin": {
@@ -81,7 +92,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 8,
         "name": "downgraded_reason",
         "type_info": "Text",
         "origin": {
@@ -92,7 +103,51 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 9,
+        "name": "ai_status",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "scans",
+            "name": "ai_status"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "ai_tokens",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "scans",
+            "name": "ai_tokens"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "ai_cost_micros",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "scans",
+            "name": "ai_cost_micros"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "ai_bridge_model",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "scans",
+            "name": "ai_bridge_model"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
         "name": "score",
         "type_info": "Int2",
         "origin": {
@@ -103,7 +158,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 14,
         "name": "grade",
         "type_info": "Text",
         "origin": {
@@ -114,7 +169,7 @@
         }
       },
       {
-        "ordinal": 10,
+        "ordinal": 15,
         "name": "summary",
         "type_info": "Text",
         "origin": {
@@ -125,7 +180,7 @@
         }
       },
       {
-        "ordinal": 11,
+        "ordinal": 16,
         "name": "requests_made",
         "type_info": "Int4",
         "origin": {
@@ -136,7 +191,7 @@
         }
       },
       {
-        "ordinal": 12,
+        "ordinal": 17,
         "name": "stack",
         "type_info": "Jsonb",
         "origin": {
@@ -147,7 +202,7 @@
         }
       },
       {
-        "ordinal": 13,
+        "ordinal": 18,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -158,7 +213,7 @@
         }
       },
       {
-        "ordinal": 14,
+        "ordinal": 19,
         "name": "started_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -169,7 +224,7 @@
         }
       },
       {
-        "ordinal": 15,
+        "ordinal": 20,
         "name": "finished_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -180,7 +235,7 @@
         }
       },
       {
-        "ordinal": 16,
+        "ordinal": 21,
         "name": "expires_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -205,6 +260,11 @@
       false,
       false,
       false,
+      false,
+      true,
+      true,
+      false,
+      false,
       true,
       true,
       true,
@@ -218,5 +278,5 @@
       false
     ]
   },
-  "hash": "baa53ade91ab2d5ba4d9c47b4bc46f9b417a325af89715a24024549ea8b75acd"
+  "hash": "42b0383d9e04770056394656be8e4e74d4a004b1275dddef771a73dd1c437c36"
 }

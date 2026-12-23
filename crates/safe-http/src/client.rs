@@ -14,6 +14,8 @@ use crate::{Blocked, Dns, Policy, policy::normalise_url};
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub const TOTAL_TIMEOUT: Duration = Duration::from_secs(30);
 pub const MAX_REDIRECTS: usize = 5;
+/// Longest any one request may take (a slow AI completion).
+pub const MAX_TIMEOUT: Duration = Duration::from_secs(300);
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -66,6 +68,9 @@ pub struct Request {
     pub max_body: usize,
     pub follow_redirects: bool,
     pub pace: Option<Arc<dyn Pace>>,
+    /// Total time for this request, redirects included. Defaults to 30 s;
+    /// AI completions need longer. Capped at `MAX_TIMEOUT`.
+    pub timeout: Option<Duration>,
 }
 
 impl Request {
@@ -78,6 +83,7 @@ impl Request {
             max_body: crate::PAGE_CAP,
             follow_redirects: true,
             pace: None,
+            timeout: None,
         }
     }
 }
@@ -152,6 +158,14 @@ impl ClientBuilder {
         self
     }
 
+    /// Lets this client reach one operator-configured internal service (a
+    /// self-hosted Ollama). Build a separate client for it: never set this on
+    /// the scanner's client or on one that takes user-supplied URLs.
+    pub fn allow_internal_service(mut self, host: &str, port: u16) -> Self {
+        self.policy.allow_internal_service(host, port);
+        self
+    }
+
     /// Tests only: reach this exact vuln-lab host and port on loopback.
     #[cfg(feature = "vuln-lab")]
     pub fn allow_lab_target(mut self, host: &str, port: u16) -> Self {
@@ -179,7 +193,6 @@ impl ClientBuilder {
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .connect_timeout(CONNECT_TIMEOUT)
-            .timeout(TOTAL_TIMEOUT)
             .user_agent(self.user_agent)
             .dns_resolver(resolver)
             .tls_danger_accept_invalid_certs(self.tolerate_bad_certs);
@@ -230,12 +243,13 @@ impl Client {
     }
 
     pub async fn send(&self, req: Request) -> Result<Response, Error> {
-        tokio::time::timeout(TOTAL_TIMEOUT, self.send_inner(req))
+        let total = req.timeout.unwrap_or(TOTAL_TIMEOUT).min(MAX_TIMEOUT);
+        tokio::time::timeout(total, self.send_inner(req, total))
             .await
             .map_err(|_| Error::Timeout)?
     }
 
-    async fn send_inner(&self, mut req: Request) -> Result<Response, Error> {
+    async fn send_inner(&self, mut req: Request, total: Duration) -> Result<Response, Error> {
         let mut redirects = Vec::new();
         loop {
             self.policy.check_url(&req.url)?;
@@ -245,7 +259,8 @@ impl Client {
             let mut builder = self
                 .inner
                 .request(req.method.clone(), req.url.clone())
-                .headers(req.headers.clone());
+                .headers(req.headers.clone())
+                .timeout(total);
             if let Some(body) = &req.body {
                 builder = builder.body(body.clone());
             }

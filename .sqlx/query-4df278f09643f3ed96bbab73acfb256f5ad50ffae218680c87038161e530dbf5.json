@@ -1,0 +1,100 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "select task, subject, output, prompt_version, provider, model, source\n         from ai_outputs where scan_id = $1 order by task, subject",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "task",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ai_outputs",
+            "name": "task"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "subject",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ai_outputs",
+            "name": "subject"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "output",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "ai_outputs",
+            "name": "output"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "prompt_version",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ai_outputs",
+            "name": "prompt_version"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "provider",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ai_outputs",
+            "name": "provider"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "model",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ai_outputs",
+            "name": "model"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "source",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ai_outputs",
+            "name": "source"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "4df278f09643f3ed96bbab73acfb256f5ad50ffae218680c87038161e530dbf5"
+}

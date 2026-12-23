@@ -166,6 +166,10 @@ fn state(pool: &PgPool, lab: &Lab) -> State {
         http_port_for: HashMap::new(),
         worker_id: "t".into(),
         browser: BrowserSlot(tokio::sync::RwLock::new(None)),
+        ai: crate::ai_pass::AiConfig {
+            server: Default::default(),
+            master: None,
+        },
     }
 }
 

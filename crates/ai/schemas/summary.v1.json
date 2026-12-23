@@ -1,0 +1,16 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "headline",
+    "body"
+  ],
+  "properties": {
+    "headline": {
+      "type": "string"
+    },
+    "body": {
+      "type": "string"
+    }
+  }
+}

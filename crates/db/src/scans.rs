@@ -179,11 +179,16 @@ pub struct Scan {
     pub id: Uuid,
     pub workspace_id: Option<Uuid>,
     pub target_url: String,
+    pub target_host: String,
     pub preset_id: String,
     pub verified: bool,
     pub status: String,
     pub error: Option<String>,
     pub downgraded_reason: Option<String>,
+    pub ai_status: String,
+    pub ai_tokens: i64,
+    pub ai_cost_micros: Option<i64>,
+    pub ai_bridge_model: Option<String>,
     pub score: Option<i16>,
     pub grade: Option<String>,
     pub summary: Option<String>,
@@ -204,7 +209,8 @@ pub async fn get(c: &mut PgConnection, id: Uuid, holder: Holder) -> Result<Optio
     let (guest, ws) = holder_ids(holder);
     sqlx::query_as!(
         Scan,
-        "select id, workspace_id, target_url, preset_id, verified, status, error, downgraded_reason, score, grade,
+        "select id, workspace_id, target_url, target_host, preset_id, verified, status, error, downgraded_reason,
+                ai_status, ai_tokens, ai_cost_micros, ai_bridge_model, score, grade,
                 summary, requests_made, stack, created_at, started_at, finished_at, expires_at
          from scans where id = $1 and expires_at > now()
            and (guest_session_id = $2 or workspace_id = $3)",
@@ -264,13 +270,16 @@ pub struct Finding {
     pub impact: String,
     pub fix: String,
     pub status: String,
+    /// Stable id the AI outputs refer to (triage, attack paths, Ask).
+    pub dedupe_key: String,
 }
 
 /// Tenant transaction; the caller has already loaded the scan through `get`.
 pub async fn findings(c: &mut PgConnection, scan_id: Uuid) -> Result<Vec<Finding>, sqlx::Error> {
     sqlx::query_as!(
         Finding,
-        "select id, check_id, family, title, severity, confidence, cwe, owasp, location, evidence, impact, fix, status
+        "select id, check_id, family, title, severity, confidence, cwe, owasp, location, evidence, impact, fix, status,
+                dedupe_key
          from findings where scan_id = $1
          order by array_position(array['critical','high','medium','low','info'], severity), created_at",
         scan_id

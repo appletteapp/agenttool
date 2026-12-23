@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "update scans set ai_status = $2, ai_tokens = ai_tokens + $3,\n                ai_cost_micros = case when $4::bigint is null then ai_cost_micros\n                                      else coalesce(ai_cost_micros, 0) + $4 end\n         where id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a26e93ea9664b11d98c923ef463e26b187c2c3dd15395f6db6c52d4db55c7c95"
+}

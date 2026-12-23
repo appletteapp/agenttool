@@ -1,0 +1,13 @@
+{
+  "id": "msg_01",
+  "type": "message",
+  "role": "assistant",
+  "model": "claude-haiku-5-5",
+  "content": [
+    {"type": "thinking", "thinking": "", "signature": "sig"},
+    {"type": "text", "text": "{\"headline\": \"Add a Content-Security-Policy header first.\", \"body\": \"Grade C.\"}"}
+  ],
+  "stop_reason": "end_turn",
+  "stop_sequence": null,
+  "usage": {"input_tokens": 812, "output_tokens": 64}
+}

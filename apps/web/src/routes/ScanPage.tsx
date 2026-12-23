@@ -8,6 +8,8 @@ import { Tag } from "../components/Tag";
 import type { Finding, Severity } from "../lib/api";
 import { withRouter, type RouterProps } from "../lib/adapters/withRouter";
 import { groupBySeverity, STAGES, ScanStore, type LiveFinding } from "../stores/ScanStore";
+import type { AiStore } from "../stores/AiStore";
+import { AiFooter, AiStatus, AskPanel, FindingAi, LocalModelPanel, SummaryPanel } from "./ReportAi";
 
 const SEVERITY_WORD: Record<Severity, string> = { critical: "Critical", high: "High", medium: "Medium", low: "Low", info: "Info" };
 
@@ -76,9 +78,9 @@ const Live = observer(
   },
 );
 
-class FindingDetail extends PureComponent<{ f: Finding }> {
+class FindingDetail extends PureComponent<{ f: Finding; ai: AiStore }> {
   override render() {
-    const { f } = this.props;
+    const { f, ai } = this.props;
     return (
       <article aria-label="Finding details" className="flex flex-col gap-4">
         <div className="flex flex-wrap items-center gap-2">
@@ -102,6 +104,7 @@ class FindingDetail extends PureComponent<{ f: Finding }> {
           <h3 className="font-semibold">How to fix it</h3>
           <p>{f.fix}</p>
         </section>
+        <FindingAi ai={ai} f={f} />
         <p className="text-sm text-muted">
           {f.cwe ? (
             <a className="underline" href={`https://cwe.mitre.org/data/definitions/${f.cwe}.html`} target="_blank" rel="noreferrer noopener">
@@ -131,7 +134,11 @@ const ReportView = observer(
 
     override render() {
       const report = this.props.store.report;
+      const ai = this.props.store.ai;
       if (!report) return null;
+      const pick = (id: string) => {
+        this.setState({ selected: id });
+      };
       const { scan, findings } = report;
       const groups = groupBySeverity(findings);
       const visible = groups.filter(([s]) => !this.state.hidden.includes(s));
@@ -172,6 +179,8 @@ const ReportView = observer(
               </p>
             </div>
           </section>
+          <AiStatus ai={ai} />
+          <SummaryPanel ai={ai} findings={findings} onPick={pick} />
           {findings.length === 0 ? (
             <Panel>
               <p>No issues found by the checks in Quick check.</p>
@@ -220,10 +229,13 @@ const ReportView = observer(
                     </section>
                   ))}
                 </div>
-                <Panel className="min-w-0">{selected ? <FindingDetail f={selected} /> : <p>Pick a finding.</p>}</Panel>
+                <Panel className="min-w-0">{selected ? <FindingDetail f={selected} ai={ai} /> : <p>Pick a finding.</p>}</Panel>
               </div>
+              {scan.workspace_id ? <AskPanel ai={ai} findings={findings} onPick={pick} /> : null}
+              {ai.busy ? null : <LocalModelPanel ai={ai} />}
             </>
           )}
+          <AiFooter ai={ai} />
         </div>
       );
     }

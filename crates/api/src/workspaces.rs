@@ -64,7 +64,7 @@ pub async fn access(s: &AppStateRef, signed: &Signed, ws: Uuid, min: Role) -> Re
     })
 }
 
-async fn audit(
+pub(crate) async fn audit(
     s: &AppStateRef,
     w: &WsCtx,
     action: &str,

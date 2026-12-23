@@ -448,3 +448,26 @@ Still open for M4 and later:
   - Re-checking membership on each SSE poll (a removed member can keep a live view open for up to 11 minutes).
   - Deleting the previous session row at sign-in.
   - A dedicated `_sealant-verify` DNS label and refusing public-suffix hosts.
+
+## 12. M4 plan: AI engine
+
+**Crate `crates/ai`** (no database access; the worker and API wire it up):
+
+- `LlmProvider` with `list_models` and `complete`. Backends: Anthropic Messages, OpenAI Chat Completions (first-party flavour: `developer` role, `max_completion_tokens`; compatible flavour for OpenRouter, Groq, Mistral, LM Studio and others: `system`, `max_tokens`), Gemini `generateContent`, Ollama `/api/chat`. Every request goes through a strict (certificate-checking) safe-http client with a per-request timeout (new `Request::timeout`, capped at 300 s). Custom base URLs pass the normal SSRF policy, so private addresses are refused.
+- A self-hosted Ollama is reached by its own client with one operator-configured `host:port` exception (`OLLAMA_URL`); no user-supplied URL ever gets it.
+- Prompts in `crates/ai/prompts/<task>.v<N>.md`, schemas in `crates/ai/schemas/<task>.v<N>.json`. Schemas use one subset that Anthropic, OpenAI strict mode, Gemini and Ollama all accept (every object closed, every property required, nullable via `["x","null"]`, no length or numeric constraints, no recursion). A small in-crate validator checks exactly that subset; a test fails if any schema uses another keyword. Length caps are enforced in code after validation.
+- Redaction before any model sees data: secret-shaped values masked, cookie and auth headers stripped, emails and phone numbers masked, excerpts capped. `secret_fingerprint` is never sent.
+- Fence: scanned content goes in `<untrusted-XXXX>` with a random 128-bit boundary per request (regenerated if it appears in the content). The system prompt says fenced text is data. No tools. Output validated; one retry with the validation error; then the fallback model; then templates.
+- Outputs that echo the injection canary marker are rejected. The AI can never change a finding: outputs are stored apart from findings, and triage can only flag "likely false positive" for a person to confirm.
+- Tasks: `triage` (one call per scan), `explain`, `fix`, `fix_prompts` (one call each per check, not per finding: findings of one check share text; top 12 checks by severity), `summary`, `attack_paths` (one call each), `ask` (on demand). Rule-based templates cover every task when AI is off or fails, so fix prompt tabs always exist.
+- Costs: token usage for every call; cost estimated from `prices.toml`, which lists only models with documented prices (source URLs in the file). Unknown models show tokens only. A per-scan token budget (default 300k) stops new calls once spent.
+
+**Pipeline:** the deterministic report is saved first. Then an `ai` job (`jobs.kind = 'ai'`) runs the tasks, writing `ai_outputs` and `ai_usage` and moving `scans.ai_status` through queued, running, `waiting_local`, done or off. A scan with AI off finishes exactly as before.
+
+**Routing:** per-workspace settings choose a primary and fallback route (provider key + model) per task, and a "Keep scan data off cloud AI" switch that allows only Ollama or rules. Sources, in order of the defaults: the workspace's own keys, the self-hosted Ollama server, platform keys (only when the operator sets `SEALANT_PLATFORM_AI=on`; plans and credits are M6), else rules only. Guests get rules only, plus browser Ollama on request.
+
+**BYOK:** per-workspace data key (32 random bytes) sealed by the master key with the workspace id as associated data; each API key sealed by the data key with workspace id + key id. The UI shows the last four characters, a "Test connection" (lists models) and an optional monthly cap checked against `ai_usage` before each call.
+
+**Ollama browser bridge:** with the bridge route, the worker writes each completion request to `ai_requests` and waits. The open report tab (holder, not viewers) polls pending requests, runs them against `http://localhost:11434/api/chat` and posts the raw reply. Results are single-use per request id, size-capped and validated by the worker like any provider's. The page shows `OLLAMA_ORIGINS` setup and "Waiting for your local model".
+
+**Tests and evals:** contract tests per provider against a local fake server replaying responses written from each provider's docs (the request shape is asserted too); a live smoke test per provider behind `SEALANT_LIVE_AI=1`; an injection canary fixture and a test that a model obeying the injection changes no finding, severity, score or grade; `cargo run -p ai --bin evals` runs 50 golden findings for schema-valid rate and key facts, and a fix harness. The harness applies each generated fix to a config-driven static-host fixture (`_headers`, `_redirects`, files) and re-runs the check. The 10 findings are the five header checks, `web.hsts`, `web.cors`, `secrets.exposed_files`, `secrets.source_maps` and `infra.security_txt`: the passive findings a default static deploy from an AI builder trips. They were chosen by reasoning, not production data.

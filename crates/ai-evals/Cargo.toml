@@ -1,0 +1,29 @@
+[package]
+name = "ai-evals"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Evals and the injection canary (docs/AI.md "Quality and cost"). Test-only:
+# depends on vuln-lab, so it never ships.
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "evals"
+path = "src/main.rs"
+
+[dependencies]
+ai = { path = "../ai" }
+anyhow = "1.0.105"
+async-trait = "0.1.92"
+checks = { path = "../checks" }
+safe-http = { path = "../safe-http", features = ["vuln-lab"] }
+scanner-core = { path = "../scanner-core" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tokio = { version = "1.55.0", features = ["macros", "rt-multi-thread", "time", "fs"] }
+toml = "1.2.3"
+vuln-lab = { path = "../../fixtures/vuln-lab" }

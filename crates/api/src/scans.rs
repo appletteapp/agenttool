@@ -161,7 +161,7 @@ pub async fn create(
 
 /// Who may see scan `id`, and as which holder. Not allowed looks like not
 /// found, so scan ids can't be probed.
-async fn authorise(
+pub(crate) async fn authorise(
     s: &AppStateRef,
     caller: &Caller,
     id: Uuid,

@@ -93,6 +93,55 @@ pub fn new_master_key() -> Result<String, Error> {
     Ok(STANDARD.encode(b))
 }
 
+/// Envelope encryption (docs/AI.md "Bring your own key"): each workspace has
+/// a random data key sealed by the master key; its secrets are sealed by the
+/// data key. Rotating the master key re-seals data keys only.
+pub struct Envelope;
+
+impl Envelope {
+    fn ws_aad(workspace: &str) -> Vec<u8> {
+        format!("workspace-key:{workspace}").into_bytes()
+    }
+
+    fn secret_aad(workspace: &str, item: &str) -> Vec<u8> {
+        format!("workspace-secret:{workspace}:{item}").into_bytes()
+    }
+
+    /// A new data key for `workspace`, sealed by `master`.
+    pub fn new_data_key(master: &Sealer, workspace: &str) -> Result<Vec<u8>, Error> {
+        let mut dk = [0u8; 32];
+        getrandom::fill(&mut dk).map_err(|_| Error::Random)?;
+        master.seal(&dk, &Self::ws_aad(workspace))
+    }
+
+    fn data_key(master: &Sealer, workspace: &str, wrapped: &[u8]) -> Result<Sealer, Error> {
+        let raw = master.open(wrapped, &Self::ws_aad(workspace))?;
+        let cipher = XChaCha20Poly1305::new_from_slice(&raw).map_err(|_| Error::BadKey)?;
+        Ok(Sealer { cipher })
+    }
+
+    /// Seals `secret` (an API key) for one row: `item` is the row's id.
+    pub fn seal(
+        master: &Sealer,
+        workspace: &str,
+        wrapped: &[u8],
+        item: &str,
+        secret: &[u8],
+    ) -> Result<Vec<u8>, Error> {
+        Self::data_key(master, workspace, wrapped)?.seal(secret, &Self::secret_aad(workspace, item))
+    }
+
+    pub fn open(
+        master: &Sealer,
+        workspace: &str,
+        wrapped: &[u8],
+        item: &str,
+        blob: &[u8],
+    ) -> Result<Vec<u8>, Error> {
+        Self::data_key(master, workspace, wrapped)?.open(blob, &Self::secret_aad(workspace, item))
+    }
+}
+
 /// Constant-time equality for tokens.
 pub fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
@@ -130,6 +179,32 @@ mod tests {
         assert!(Sealer::from_base64("short").is_err());
         assert!(Sealer::from_base64(&STANDARD.encode([0u8; 16])).is_err());
         assert!(format!("{:?}", Sealer::from_base64(&new_master_key().unwrap()).unwrap()).contains("hidden"));
+    }
+
+    #[test]
+    fn envelope_binds_secrets_to_workspace_and_row() {
+        let m = Sealer::from_base64(&new_master_key().unwrap()).unwrap();
+        let dk = Envelope::new_data_key(&m, "ws1").unwrap();
+        let blob = Envelope::seal(&m, "ws1", &dk, "key1", b"sk-secret").unwrap();
+        assert_eq!(
+            Envelope::open(&m, "ws1", &dk, "key1", &blob).unwrap(),
+            b"sk-secret"
+        );
+        assert!(
+            Envelope::open(&m, "ws1", &dk, "key2", &blob).is_err(),
+            "moved to another row"
+        );
+        assert!(
+            Envelope::open(&m, "ws2", &dk, "key1", &blob).is_err(),
+            "moved to another workspace"
+        );
+        let dk2 = Envelope::new_data_key(&m, "ws1").unwrap();
+        assert!(
+            Envelope::open(&m, "ws1", &dk2, "key1", &blob).is_err(),
+            "another data key"
+        );
+        // A data key is not a master-key-sealed secret: the two can't be swapped.
+        assert!(m.open(&blob, b"workspace-secret:ws1:key1").is_err());
     }
 
     #[test]

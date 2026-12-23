@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "update ai_requests set status = 'expired' where scan_id = $1 and status = 'pending'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d7f0a71366d5c9dd6333544eb9531404fbac6401670ad8a3455010f1960448da"
+}

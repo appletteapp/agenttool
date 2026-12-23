@@ -105,3 +105,20 @@ test.describe("accounts", () => {
     await expect(row).toContainText("Verified", { timeout: 30_000 });
   });
 });
+
+test.describe("AI settings", () => {
+  asClient("198.51.100.62");
+
+  test("a saved key shows only its last four characters", async ({ page }) => {
+    await stubTurnstile(page);
+    await signUp(page, unique("ai"));
+    await page.goto("/app/settings");
+    const ai = page.getByTestId("ai-settings");
+    await expect(ai).toContainText("No AI is set up");
+    await ai.getByLabel("API key").fill("sk-ant-e2e-not-a-real-key-9z8y");
+    await ai.getByRole("button", { name: "Save key" }).click();
+    await expect(page.getByTestId("ai-key-9z8y")).toBeVisible();
+    expect(await page.content()).not.toContain("sk-ant-e2e-not-a-real-key");
+    await expect(ai).toContainText("recommended Claude models");
+  });
+});

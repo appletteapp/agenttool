@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "insert into workspace_keys (workspace_id, wrapped) values ($1, $2) on conflict (workspace_id) do nothing",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "76bd04065efdc478fdc77e1fe50189f750680ab1455f834d37b6799a656bb079"
+}

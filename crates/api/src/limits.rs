@@ -74,6 +74,8 @@ pub struct Limits {
     pub sends_per_address: Window,
     /// Any auth request per IP prefix: 30 per 10 minutes.
     pub per_ip: Window,
+    /// "Ask about this report" and key tests, per user: 30 an hour.
+    pub ask: Window,
 }
 
 impl Default for Limits {
@@ -83,6 +85,7 @@ impl Default for Limits {
             sends: Window::new(5, Duration::from_secs(3600)),
             sends_per_address: Window::new(20, Duration::from_secs(86_400)),
             per_ip: Window::new(30, Duration::from_secs(600)),
+            ask: Window::new(30, Duration::from_secs(3600)),
         }
     }
 }
@@ -97,6 +100,7 @@ impl Limits {
             sends: w(),
             sends_per_address: w(),
             per_ip: w(),
+            ask: w(),
         }
     }
 }

@@ -15,8 +15,11 @@ use tracing_subscriber::{
     registry::LookupSpan,
 };
 
-const SENSITIVE: [&str; 13] = [
+const SENSITIVE: [&str; 15] = [
     "authorization",
+    // x-api-key, x-goog-api-key and similar provider headers (M4).
+    "api-key",
+    "master",
     "cookie",
     "api_key",
     "apikey",

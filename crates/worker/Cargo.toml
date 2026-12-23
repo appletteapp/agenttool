@@ -14,10 +14,12 @@ vuln-lab = ["safe-http/vuln-lab", "dep:vuln-lab"]
 workspace = true
 
 [dependencies]
+ai = { path = "../ai" }
 anyhow = "1.0.105"
 async-trait = "0.1"
 browser = { version = "0.1.0", path = "../browser" }
 checks = { path = "../checks" }
+crypto = { path = "../crypto" }
 db = { path = "../db" }
 html5ever = "0.40.1"
 markup5ever_rcdom = "0.40.1"

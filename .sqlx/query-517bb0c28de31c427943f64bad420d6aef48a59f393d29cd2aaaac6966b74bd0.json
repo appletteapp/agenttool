@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "insert into ai_keys (id, workspace_id, provider, label, base_url, sealed, last4, monthly_cap_micros, created_by)\n         values ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Bytea",
+        "Text",
+        "Int8",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "517bb0c28de31c427943f64bad420d6aef48a59f393d29cd2aaaac6966b74bd0"
+}

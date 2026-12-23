@@ -1,0 +1,24 @@
+# Estimated cost per million tokens, in US dollars, at provider list price.
+# Only models whose price we read from the provider's own page are listed;
+# any other model shows token counts without a cost. Update from the source
+# when prices change.
+
+# Source: https://platform.claude.com/docs/en/about-claude/pricing
+# (Claude Haiku 5.5: prompts up to 100K tokens; longer prompts cost more.)
+[[model]]
+provider = "anthropic"
+id = "claude-haiku-5-5"
+input = 0.10
+output = 0.50
+
+[[model]]
+provider = "anthropic"
+id = "claude-sonnet-5-5"
+input = 2.00
+output = 10.00
+
+[[model]]
+provider = "anthropic"
+id = "claude-opus-5-5"
+input = 4.00
+output = 20.00
